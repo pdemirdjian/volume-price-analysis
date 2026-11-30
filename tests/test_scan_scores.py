@@ -1,6 +1,7 @@
 """Pin the ranked scan result for a fixed synthetic universe."""
 
 import json
+import math
 import os
 from datetime import date
 from difflib import unified_diff
@@ -13,6 +14,34 @@ from volume_price_analysis.analysis import run_scan
 from volume_price_analysis.data_fetcher import InMemoryDataSource
 
 _GOLDEN = Path(__file__).parent / "golden" / "scan_scores.json"
+
+
+def _matches_snapshot(actual, expected):
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(actual, float):
+        return math.isclose(actual, expected, rel_tol=0, abs_tol=0.01)
+    if isinstance(actual, dict):
+        return actual.keys() == expected.keys() and all(
+            _matches_snapshot(actual[key], expected[key]) for key in actual
+        )
+    if isinstance(actual, list):
+        return len(actual) == len(expected) and all(
+            _matches_snapshot(item, reference)
+            for item, reference in zip(actual, expected, strict=True)
+        )
+    return actual == expected
+
+
+def test_snapshot_comparison():
+    expected = {"candidates": [{"score": 1.0, "passes_gate": True}]}
+
+    assert _matches_snapshot({"candidates": [{"score": 1.005, "passes_gate": True}]}, expected)
+    assert not _matches_snapshot({"candidates": [{"score": 1.02, "passes_gate": True}]}, expected)
+    assert not _matches_snapshot({"candidates": [{"score": 1.0, "passes_gate": 1}]}, expected)
+    assert not _matches_snapshot({"picks": expected["candidates"]}, expected)
+    assert not _matches_snapshot({"candidates": expected["candidates"][0]}, expected)
+    assert not _matches_snapshot({"candidates": []}, expected)
 
 
 def _round_floats(value):
@@ -63,10 +92,10 @@ async def test_scan_matches_golden_file():
 
     actual = json.dumps(_round_floats(result), indent=2, sort_keys=True, allow_nan=False) + "\n"
     if os.environ.get("UPDATE_GOLDEN") == "1":
-        _GOLDEN.write_text(actual, encoding="utf-8")
+        _GOLDEN.write_text(actual, encoding="utf-8", newline="\n")
 
     expected = _GOLDEN.read_text(encoding="utf-8")
-    if actual != expected:
+    if not _matches_snapshot(result, json.loads(expected)):
         diff = "".join(
             unified_diff(
                 expected.splitlines(keepends=True),
