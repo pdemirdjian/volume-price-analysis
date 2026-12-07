@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.22.3](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.2...v2.22.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** update dependency anthropic to ~=2.17.0 ([#681](https://github.com/pdemirdjian/volume-price-analysis/issues/681)) ([5a633e7](https://github.com/pdemirdjian/volume-price-analysis/commit/5a633e7f259948b99ba3090779ff355408c9adba))
+
 ## [2.22.2](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.1...v2.22.2) (2026-12-06)
 
 
