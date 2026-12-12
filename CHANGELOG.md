@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.22.3](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.2...v2.22.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** update dependency anthropic to ~=2.17.0 ([#681](https://github.com/pdemirdjian/volume-price-analysis/issues/681)) ([5a633e7](https://github.com/pdemirdjian/volume-price-analysis/commit/5a633e7f259948b99ba3090779ff355408c9adba))
+
+## [2.22.2](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.1...v2.22.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deps:** update dependency anthropic to ~=2.16.0 ([#678](https://github.com/pdemirdjian/volume-price-analysis/issues/678)) ([b57379f](https://github.com/pdemirdjian/volume-price-analysis/commit/b57379ffe13d665ba8686a62eb6c8f7634aa2ad8))
+* **deps:** update dependency google-genai to ~=3.7.0 ([#679](https://github.com/pdemirdjian/volume-price-analysis/issues/679)) ([1ce05e8](https://github.com/pdemirdjian/volume-price-analysis/commit/1ce05e84574c8832e046ddc2f002e757bfa97420))
+* **deps:** update dependency holidays to v0.110 ([#677](https://github.com/pdemirdjian/volume-price-analysis/issues/677)) ([2d23d7e](https://github.com/pdemirdjian/volume-price-analysis/commit/2d23d7e57b0338cd2a8f83336b3a91ce091260a4))
+* **deps:** update dependency pandas to v3.1.2 ([#674](https://github.com/pdemirdjian/volume-price-analysis/issues/674)) ([9fd6660](https://github.com/pdemirdjian/volume-price-analysis/commit/9fd666045ad208af7b48700aa9c60ee4fddbce91))
+
 ## [2.22.1](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.0...v2.22.1) (2026-11-28)
 
 

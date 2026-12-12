@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "volume-price-analysis-mcp"
-version = "2.22.1"
+version = "2.22.3"
 description = "MCP server for stock volume-price analysis"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -39,8 +39,8 @@ dependencies = [
     "yfinance>=1.7.0,<2",
     "pandas>=3.1.0,<4",
     "numpy>=2.5.4,<3",
-    "anthropic~=2.14.0",
-    "google-genai~=3.6.1",
+    "anthropic~=2.18.0",
+    "google-genai~=3.8.0",
     "markdown~=3.11.0",
     "holidays~=0.91",
     "pytickersymbols~=1.17.0",
