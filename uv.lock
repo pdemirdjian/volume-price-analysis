@@ -1719,7 +1719,7 @@ wheels = [
 
 [[package]]
 name = "volume-price-analysis-mcp"
-version = "2.22.3"
+version = "2.22.4"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },

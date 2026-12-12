@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.22.4](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.3...v2.22.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** update dependency anthropic to ~=2.18.0 ([#686](https://github.com/pdemirdjian/volume-price-analysis/issues/686)) ([2f4cca6](https://github.com/pdemirdjian/volume-price-analysis/commit/2f4cca67d999ecbfd8a4273f870bba7da3214607))
+* **deps:** update dependency google-genai to ~=3.8.0 ([#688](https://github.com/pdemirdjian/volume-price-analysis/issues/688)) ([de2442c](https://github.com/pdemirdjian/volume-price-analysis/commit/de2442c86d43e73131b6d6e1d71e785884d7a5af))
+
 ## [2.22.3](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.2...v2.22.3) (2026-12-07)
 
 
