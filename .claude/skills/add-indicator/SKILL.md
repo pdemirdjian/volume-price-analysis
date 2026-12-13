@@ -63,11 +63,15 @@ Numeric bounds belong in the schema (`minimum`/`maximum`); the dispatcher enforc
 
 Add a case for the new tool to `MINIMAL_ARGS` in `tests/test_tool_registry.py`.
 
+Register the indicator in `tests/test_causality.py`: `SERIES`, `SNAPSHOT` (plus a
+`SNAPSHOT_ANCHORS` or reasoned `UNANCHORED_SNAPSHOT` entry), or reasoned `NON_CAUSAL`.
+Unclassified indicators fail CI.
+
 ## Step 5: Verify
 
 Run:
 ```bash
-uv run pytest tests/test_indicators.py tests/test_tool_registry.py -v
+uv run pytest tests/test_indicators.py tests/test_tool_registry.py tests/test_causality.py -v
 uv run ruff check src/ tests/
 uv run mypy src/
 ```
