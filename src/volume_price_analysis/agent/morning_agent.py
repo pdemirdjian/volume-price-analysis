@@ -295,6 +295,9 @@ async def run_morning_briefing(
                 retry_on=is_transient_ai_error,
             )
             ai_provider_used = config.ai_provider
+            if config.ai_fallback_provider:
+                # With failover configured, the footer always names the writer.
+                ai_note = f"AI: {config.ai_provider}"
         except Exception as exc:
             logger.exception("AI briefing generation failed via %s", config.ai_provider)
             primary_failure = f"{config.ai_provider} ({describe_ai_error(exc)})"

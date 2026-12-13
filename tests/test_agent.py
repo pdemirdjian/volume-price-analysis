@@ -16,6 +16,7 @@ import pytest
 
 from volume_price_analysis.agent.ai_client import (
     _TRUNCATION_WARNING,
+    AI_RETRY_ATTEMPTS,
     MAX_OUTPUT_TOKENS,
     PROVIDERS,
     SYSTEM_PROMPT,
@@ -1556,7 +1557,7 @@ class TestRunMorningBriefing:
 
         assert (result.degraded, result.ai_provider) == (False, "gemini")
         assert fallback.requests == []
-        assert "AI:" not in capsys.readouterr().out.split("---")[-1]
+        assert "0 deep analyses | AI: gemini*" in capsys.readouterr().out
 
     @pytest.mark.asyncio
     async def test_primary_failure_uses_fallback_provider(self, capsys, caplog):
@@ -1592,7 +1593,8 @@ class TestRunMorningBriefing:
         assert "Fallback Briefing (AI unavailable)" not in out
         assert "AI: anthropic (fallback; gemini failed: ValueError)*" in out
         assert any(
-            r.levelno == logging.WARNING and "fallback provider anthropic" in r.getMessage()
+            r.levelno == logging.WARNING
+            and "Briefing written by fallback provider anthropic" in r.getMessage()
             for r in caplog.records
         )
 
@@ -1613,23 +1615,27 @@ class TestRunMorningBriefing:
         assert [r.model for r in fallback.requests] == [resolve_model("anthropic")]
 
     @pytest.mark.asyncio
-    async def test_both_providers_failing_is_degraded(self, capsys):
-        fallback = _FakeProvider(errors=[RuntimeError("also down"), RuntimeError("again")])
+    async def test_both_providers_failing_is_degraded(self, capsys, retry_sleep):
+        # Transient errors: the primary spends its whole retry budget, the
+        # fallback gets exactly one attempt even though the error is retryable.
+        primary = _FakeProvider(errors=[TimeoutError("slow")] * AI_RETRY_ATTEMPTS)
+        fallback = _FakeProvider(errors=[TimeoutError("also slow")] * AI_RETRY_ATTEMPTS)
         result = await run_morning_briefing(
             _config(ai_fallback_provider="anthropic", ai_fallback_api_key="sk"),
             dry_run=True,
             data_source=agent_source(),
             scan=_FakeScan(),
-            provider=_FakeProvider(errors=[ValueError("down")]),
+            provider=primary,
             fallback_provider=fallback,
         )
 
         assert result.degraded
         assert result.ai_provider is None
-        assert "gemini (ValueError)" in result.reason
-        assert "anthropic (RuntimeError)" in result.reason
-        # The fallback is called once, with no retry budget of its own.
+        assert "gemini (TimeoutError)" in result.reason
+        assert "anthropic (TimeoutError)" in result.reason
+        assert len(primary.requests) == AI_RETRY_ATTEMPTS == 4
         assert len(fallback.requests) == 1
+        assert retry_sleep.call_count == AI_RETRY_ATTEMPTS - 1
         assert "Fallback Briefing (AI unavailable)" in capsys.readouterr().out
 
     @pytest.mark.asyncio
