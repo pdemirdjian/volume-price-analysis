@@ -69,7 +69,9 @@ class BriefingRunResult:
 
     ``degraded`` says the briefing was delivered but not at full quality;
     ``reason`` says why, so callers can log something more useful than a bare
-    boolean.
+    boolean. ``ai_provider`` names the provider whose prose the briefing
+    carries (the primary, or the fallback after a primary failure); None when
+    no provider wrote it (--no-ai, or the fallback body was used).
     """
 
     degraded: bool
@@ -77,6 +79,7 @@ class BriefingRunResult:
     regime: dict
     symbols_analyzed: list[str]
     email_sent: bool
+    ai_provider: str | None = None
 
 
 async def run_morning_briefing(
@@ -89,6 +92,7 @@ async def run_morning_briefing(
     scan: ScanFn = run_scan,
     analyze: AnalyzeFn = run_options_analysis,
     provider: BriefingProvider | None = None,
+    fallback_provider: BriefingProvider | None = None,
 ) -> BriefingRunResult:
     """
     Execute the full morning briefing pipeline.
@@ -110,6 +114,10 @@ async def run_morning_briefing(
             ``analyze(symbol, data, holding_period=...)`` on fetched history.
         provider: Briefing provider handed each :class:`BriefingRequest`.
             None uses the production adapter for ``config.ai_provider``.
+        fallback_provider: Provider called once, with the same request built
+            from ``config.ai_fallback_*``, when ``provider`` fails after its
+            retry budget. Only used when ``config.ai_fallback_provider`` is
+            set; None uses the production adapter for it.
 
     Returns:
         A BriefingRunResult describing how the run went, including the regime
@@ -251,6 +259,8 @@ async def run_morning_briefing(
     # Step 3: Generate briefing. model_text None renders the fallback body.
     degraded_reason: str | None = None
     model_text: str | None = None
+    ai_provider_used: str | None = None
+    ai_note: str | None = None
     if no_ai:
         logger.info("Step 3: Skipping AI (--no-ai mode)")
     else:
@@ -260,33 +270,74 @@ async def run_morning_briefing(
             config.ai_model or "default model",
         )
         earnings_preamble = build_earnings_preamble(earnings_warnings, config.scan_holding_period)
-        briefing_provider = provider if provider is not None else PROVIDERS[config.ai_provider]
+
+        def generate(briefing_provider: BriefingProvider, name: str, model: str, key: str) -> str:
+            return generate_briefing(
+                scan_results=scan_results,
+                deep_analyses=deep_analyses,
+                provider=briefing_provider,
+                model=resolve_model(name, model),
+                api_key=key,
+                earnings_preamble=earnings_preamble,
+                briefing_date=briefing_date,
+                picks=picks,
+            ).text
+
+        primary = provider if provider is not None else PROVIDERS[config.ai_provider]
         try:
             model_text = await asyncio.to_thread(
                 retry_call,
-                lambda: (
-                    generate_briefing(
-                        scan_results=scan_results,
-                        deep_analyses=deep_analyses,
-                        provider=briefing_provider,
-                        model=resolve_model(config.ai_provider, config.ai_model),
-                        api_key=config.ai_provider_api_key,
-                        earnings_preamble=earnings_preamble,
-                        briefing_date=briefing_date,
-                        picks=picks,
-                    ).text
+                lambda: generate(
+                    primary, config.ai_provider, config.ai_model, config.ai_provider_api_key
                 ),
                 attempts=AI_RETRY_ATTEMPTS,
                 base_delay=AI_RETRY_BASE_DELAY_SECONDS,
                 retry_on=is_transient_ai_error,
             )
+            ai_provider_used = config.ai_provider
         except Exception as exc:
-            logger.exception("AI briefing generation failed")
-            degraded_reason = (
-                f"AI briefing generation failed via {config.ai_provider} "
-                f"({describe_ai_error(exc)}); used fallback briefing"
-            )
-            logger.warning("Using fallback briefing — AI provider was unavailable")
+            logger.exception("AI briefing generation failed via %s", config.ai_provider)
+            primary_failure = f"{config.ai_provider} ({describe_ai_error(exc)})"
+            fallback_name = config.ai_fallback_provider
+            if fallback_name:
+                # PDE-338: one attempt on the second provider before the fallback body.
+                logger.warning(
+                    "Primary AI provider %s failed; trying fallback provider %s",
+                    config.ai_provider,
+                    fallback_name,
+                )
+                secondary = (
+                    fallback_provider if fallback_provider is not None else PROVIDERS[fallback_name]
+                )
+                try:
+                    model_text = await asyncio.to_thread(
+                        generate,
+                        secondary,
+                        fallback_name,
+                        config.ai_fallback_model,
+                        config.ai_fallback_api_key,
+                    )
+                except Exception as fallback_exc:
+                    logger.exception("Fallback AI provider %s also failed", fallback_name)
+                    primary_failure += (
+                        f" and fallback {fallback_name} ({describe_ai_error(fallback_exc)})"
+                    )
+                else:
+                    ai_provider_used = fallback_name
+                    ai_note = (
+                        f"AI: {fallback_name} (fallback; {config.ai_provider} failed: "
+                        f"{describe_ai_error(exc)})"
+                    )
+                    logger.warning(
+                        "Briefing written by fallback provider %s; %s",
+                        fallback_name,
+                        ai_note,
+                    )
+            if model_text is None:
+                degraded_reason = (
+                    f"AI briefing generation failed via {primary_failure}; used fallback briefing"
+                )
+                logger.warning("Using fallback briefing — AI provider was unavailable")
 
     # Step 4: Deliver. The Briefing module owns the whole document; the no-AI
     # path renders the raw-data body instead.
@@ -299,6 +350,7 @@ async def run_morning_briefing(
         elapsed_s=elapsed_total,
         model_text=model_text,
         ledger_rows=[*ledger_rows, *new_grades],
+        ai_note=ai_note,
     )
     body = render_raw(inputs) if no_ai else render(inputs)
 
@@ -350,6 +402,7 @@ async def run_morning_briefing(
         regime=regime,
         symbols_analyzed=analysed_symbols,
         email_sent=not dry_run,
+        ai_provider=ai_provider_used,
     )
 
 
@@ -561,7 +614,7 @@ def _config_errors(config: AgentConfig, dry_run: bool, no_ai: bool) -> list[str]
         error
         for error in errors
         if not (dry_run and error.startswith("EMAIL_"))
-        and not (no_ai and error.startswith("AI_PROVIDER"))
+        and not (no_ai and error.startswith(("AI_PROVIDER", "AI_FALLBACK")))
     ]
 
 

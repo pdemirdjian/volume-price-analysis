@@ -8,6 +8,9 @@ AI and email variables are required for the morning briefing agent only.
 | `AI_PROVIDER` | No | `gemini` | `gemini` or `anthropic` |
 | `AI_PROVIDER_API_KEY` | Yes | — | API key for chosen provider |
 | `AI_MODEL` | No | provider default | Override model |
+| `AI_FALLBACK_PROVIDER` | No | unset | Second provider tried once when the primary fails; unset = no failover |
+| `AI_FALLBACK_API_KEY` | With fallback | — | API key for the fallback provider (not used by `ollama`) |
+| `AI_FALLBACK_MODEL` | No | provider default | Override the fallback provider's model |
 | `EMAIL_FROM` | Yes | — | Gmail address for sending |
 | `EMAIL_PASSWORD` | Yes | — | Gmail app password |
 | `EMAIL_TO` | Yes | — | Comma-separated recipients |
