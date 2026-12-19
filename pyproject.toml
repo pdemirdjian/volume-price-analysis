@@ -69,7 +69,7 @@ dev = [
     "pytest-mock==3.17.0",
     "ruff==0.17.6",
     "mypy==2.4.1",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-socket==0.8.1",
     "jsonschema==4.26.0",
 ]
