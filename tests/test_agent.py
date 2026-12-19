@@ -16,6 +16,7 @@ import pytest
 
 from volume_price_analysis.agent.ai_client import (
     _TRUNCATION_WARNING,
+    AI_RETRY_ATTEMPTS,
     MAX_OUTPUT_TOKENS,
     PROVIDERS,
     SYSTEM_PROMPT,
@@ -225,6 +226,70 @@ class TestAgentConfig:
         )
         errors = config.validate()
         assert len(errors) == 0
+
+
+class TestAgentConfigFallback:
+    """PDE-338: optional second provider tried when the primary fails."""
+
+    _BASE = {
+        "ai_provider": "gemini",
+        "ai_provider_api_key": "k",
+        "email_from": "a@b.com",
+        "email_password": "p",
+        "email_to": "c@d.com",
+    }
+
+    def test_unset_by_default(self):
+        config = AgentConfig.from_env()
+        assert (config.ai_fallback_provider, config.ai_fallback_api_key) == ("", "")
+        assert config.ai_fallback_model == ""
+
+    def test_from_env_reads_fallback_vars(self, monkeypatch):
+        monkeypatch.setenv("AI_FALLBACK_PROVIDER", "Anthropic")
+        monkeypatch.setenv("AI_FALLBACK_API_KEY", "sk-fallback")
+        monkeypatch.setenv("AI_FALLBACK_MODEL", "claude-x")
+        config = AgentConfig.from_env()
+        assert config.ai_fallback_provider == "anthropic"
+        assert config.ai_fallback_api_key == "sk-fallback"
+        assert config.ai_fallback_model == "claude-x"
+
+    def test_valid_fallback_has_no_errors(self):
+        config = AgentConfig(
+            **self._BASE, ai_fallback_provider="anthropic", ai_fallback_api_key="sk"
+        )
+        assert config.validate() == []
+
+    def test_ollama_fallback_needs_no_key(self):
+        assert AgentConfig(**self._BASE, ai_fallback_provider="ollama").validate() == []
+
+    def test_invalid_fallback_provider(self):
+        errors = AgentConfig(
+            **self._BASE, ai_fallback_provider="openai", ai_fallback_api_key="k"
+        ).validate()
+        assert len(errors) == 1
+        assert errors[0].startswith("AI_FALLBACK_PROVIDER='openai' is invalid")
+
+    def test_fallback_provider_requires_key(self):
+        errors = AgentConfig(**self._BASE, ai_fallback_provider="anthropic").validate()
+        assert errors == ["AI_FALLBACK_API_KEY is required when AI_FALLBACK_PROVIDER is set"]
+
+    def test_key_or_model_without_provider_is_an_error(self):
+        for field in ("ai_fallback_api_key", "ai_fallback_model"):
+            errors = AgentConfig(**self._BASE, **{field: "x"}).validate()
+            assert errors == [
+                "AI_FALLBACK_PROVIDER is required when AI_FALLBACK_API_KEY or "
+                "AI_FALLBACK_MODEL is set"
+            ]
+
+    def test_repr_masks_fallback_key(self):
+        config = AgentConfig(ai_fallback_provider="anthropic", ai_fallback_api_key="sk-secret")
+        assert "sk-secret" not in repr(config)
+        assert "ai_fallback_provider='anthropic'" in repr(config)
+
+    def test_no_ai_ignores_fallback_errors(self):
+        config = AgentConfig(**self._BASE, ai_fallback_provider="openai")
+        assert _config_errors(config, dry_run=False, no_ai=True) == []
+        assert _config_errors(config, dry_run=False, no_ai=False) != []
 
 
 class TestGetTopSymbols:
@@ -1387,12 +1452,13 @@ class TestBriefingRunSeams:
         from volume_price_analysis.analysis import run_options_analysis, run_scan
 
         params = inspect.signature(run_morning_briefing).parameters
-        for name in ("scan", "analyze", "provider"):
+        for name in ("scan", "analyze", "provider", "fallback_provider"):
             assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
         assert params["scan"].default is run_scan
         assert params["analyze"].default is run_options_analysis
         # None resolves to PROVIDERS[config.ai_provider] at run time.
         assert params["provider"].default is None
+        assert params["fallback_provider"].default is None
 
     @pytest.mark.asyncio
     async def test_default_provider_is_the_configured_adapter(self, mocker, capsys):
@@ -1460,6 +1526,133 @@ class TestRunMorningBriefing:
         )
 
         assert "Fallback" in _sent_plain_body(fake_smtp)
+
+    @pytest.mark.asyncio
+    async def test_primary_failure_without_fallback_is_degraded(self, capsys):
+        result = await run_morning_briefing(
+            _config(),
+            dry_run=True,
+            data_source=agent_source(),
+            scan=_FakeScan(),
+            provider=_FakeProvider(errors=[Exception("API Error")]),
+        )
+
+        assert result.degraded
+        assert result.ai_provider is None
+        out = capsys.readouterr().out
+        assert "Fallback Briefing (AI unavailable)" in out
+        assert "AI:" not in out.split("---")[-1]
+
+    @pytest.mark.asyncio
+    async def test_primary_success_records_primary_and_skips_fallback(self, capsys):
+        fallback = _FakeProvider(text="# From fallback")
+        result = await run_morning_briefing(
+            _config(ai_fallback_provider="anthropic", ai_fallback_api_key="sk"),
+            dry_run=True,
+            data_source=agent_source(),
+            scan=_FakeScan(),
+            provider=_FakeProvider(text="# From primary"),
+            fallback_provider=fallback,
+        )
+
+        assert (result.degraded, result.ai_provider) == (False, "gemini")
+        assert fallback.requests == []
+        assert "0 deep analyses | AI: gemini*" in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    async def test_primary_failure_uses_fallback_provider(self, capsys, caplog):
+        primary = _FakeProvider(errors=[ValueError("model retired")])
+        fallback = _FakeProvider(text="# Written by the fallback")
+        config = _config(
+            ai_model="gemini-x",
+            ai_fallback_provider="anthropic",
+            ai_fallback_api_key="sk-fallback",
+            ai_fallback_model="claude-x",
+        )
+
+        with caplog.at_level(logging.WARNING):
+            result = await run_morning_briefing(
+                config,
+                dry_run=True,
+                data_source=agent_source(),
+                scan=_FakeScan(),
+                provider=primary,
+                fallback_provider=fallback,
+            )
+
+        assert not result.degraded
+        assert result.reason is None
+        assert result.ai_provider == "anthropic"
+        # Same request, the fallback's own key and model.
+        (request,) = fallback.requests
+        assert (request.model, request.api_key) == ("claude-x", "sk-fallback")
+        assert request.system_prompt == primary.requests[0].system_prompt
+        assert request.user_content == primary.requests[0].user_content
+        out = capsys.readouterr().out
+        assert "# Written by the fallback" in out
+        assert "Fallback Briefing (AI unavailable)" not in out
+        assert "AI: anthropic (fallback; gemini failed: ValueError)*" in out
+        assert any(
+            r.levelno == logging.WARNING
+            and "Briefing written by fallback provider anthropic" in r.getMessage()
+            for r in caplog.records
+        )
+
+    @pytest.mark.asyncio
+    async def test_fallback_default_model_and_single_attempt(self, capsys):
+        from volume_price_analysis.agent.ai_client import resolve_model
+
+        fallback = _FakeProvider(text="# Fallback")
+        await run_morning_briefing(
+            _config(ai_fallback_provider="anthropic", ai_fallback_api_key="sk"),
+            dry_run=True,
+            data_source=agent_source(),
+            scan=_FakeScan(),
+            provider=_FakeProvider(errors=[Exception("down")]),
+            fallback_provider=fallback,
+        )
+
+        assert [r.model for r in fallback.requests] == [resolve_model("anthropic")]
+
+    @pytest.mark.asyncio
+    async def test_both_providers_failing_is_degraded(self, capsys, retry_sleep):
+        # Transient errors: the primary spends its whole retry budget, the
+        # fallback gets exactly one attempt even though the error is retryable.
+        primary = _FakeProvider(errors=[TimeoutError("slow")] * AI_RETRY_ATTEMPTS)
+        fallback = _FakeProvider(errors=[TimeoutError("also slow")] * AI_RETRY_ATTEMPTS)
+        result = await run_morning_briefing(
+            _config(ai_fallback_provider="anthropic", ai_fallback_api_key="sk"),
+            dry_run=True,
+            data_source=agent_source(),
+            scan=_FakeScan(),
+            provider=primary,
+            fallback_provider=fallback,
+        )
+
+        assert result.degraded
+        assert result.ai_provider is None
+        assert "gemini (TimeoutError)" in result.reason
+        assert "anthropic (TimeoutError)" in result.reason
+        assert len(primary.requests) == AI_RETRY_ATTEMPTS == 4
+        assert len(fallback.requests) == 1
+        assert retry_sleep.call_count == AI_RETRY_ATTEMPTS - 1
+        assert "Fallback Briefing (AI unavailable)" in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    async def test_default_fallback_is_the_configured_adapter(self, mocker, capsys):
+        client = TestGenerateAnthropicAdapter._mock_client(mocker, text="# From anthropic")
+
+        result = await run_morning_briefing(
+            _config(ai_fallback_provider="anthropic", ai_fallback_api_key="sk"),
+            dry_run=True,
+            data_source=agent_source(),
+            scan=_FakeScan(),
+            provider=_FakeProvider(errors=[ValueError("down")]),
+        )
+
+        assert result.ai_provider == "anthropic"
+        assert "# From anthropic" in capsys.readouterr().out
+        assert client.messages.create.called
 
     @pytest.mark.asyncio
     async def test_regime_verdict_flags_picks_and_heads_email(self, fake_smtp):

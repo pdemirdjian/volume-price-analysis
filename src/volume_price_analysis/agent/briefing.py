@@ -28,6 +28,8 @@ class BriefingInputs:
     unavailable (the render then falls back to a programmatic body).
     ``ledger_rows`` are the ledger's pick and grade rows; the scorecard section
     is rendered from them and is absent while none of them is graded.
+    ``ai_note`` is appended to the stats footer; the run sets it only when the
+    fallback provider wrote ``model_text`` (PDE-338).
     """
 
     scan_results: Mapping[str, Any]
@@ -37,6 +39,7 @@ class BriefingInputs:
     elapsed_s: float
     model_text: str | None
     ledger_rows: Sequence[Mapping[str, Any]] = ()
+    ai_note: str | None = None
 
 
 def render(inputs: BriefingInputs) -> str:
@@ -174,6 +177,7 @@ def _stats_line(inputs: BriefingInputs, picks: Sequence[Pick]) -> str:
     symbols_scanned = inputs.scan_results.get("scan_parameters", {}).get("symbols_scanned")
     total_candidates = inputs.scan_results.get("summary", {}).get("total_candidates", 0)
     scanned_part = f"{symbols_scanned} symbols scanned | " if symbols_scanned else ""
+    ai_part = f" | {inputs.ai_note}" if inputs.ai_note else ""
     return (
         f"\n\n---\n"
         f"**14-day holding period** - {_calibration_note(picks)}"
@@ -181,5 +185,5 @@ def _stats_line(inputs: BriefingInputs, picks: Sequence[Pick]) -> str:
         f"*Generated in {inputs.elapsed_s:.1f}s | "
         f"{scanned_part}"
         f"{total_candidates} candidates found | "
-        f"{len(inputs.deep_analyses)} deep analyses*"
+        f"{len(inputs.deep_analyses)} deep analyses{ai_part}*"
     )

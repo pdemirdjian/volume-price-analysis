@@ -488,6 +488,9 @@ uv run python -m volume_price_analysis.agent.morning_agent --no-ai
 | `AI_PROVIDER_API_KEY` | (required) | API key for chosen provider (not used by `ollama`) |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL when `AI_PROVIDER=ollama` |
 | `AI_MODEL` | provider default | Override model (e.g., `gemini-2.5-flash`) |
+| `AI_FALLBACK_PROVIDER` | unset | Optional second provider (`gemini`, `anthropic` or `ollama`) called once when `AI_PROVIDER` fails after its retries; the footer names it when it wrote the briefing. Unset = no failover |
+| `AI_FALLBACK_API_KEY` | (required with `AI_FALLBACK_PROVIDER`) | API key for the fallback provider (not used by `ollama`) |
+| `AI_FALLBACK_MODEL` | fallback provider default | Override the fallback provider's model |
 | `EMAIL_FROM` | (required) | Sender address (Gmail by default) |
 | `EMAIL_PASSWORD` | (required) | SMTP password (a Gmail App Password for Gmail) |
 | `EMAIL_TO` | (required) | Recipient email address(es), comma-separated |

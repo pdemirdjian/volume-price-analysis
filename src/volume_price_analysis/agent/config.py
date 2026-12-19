@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 # Yahoo Finance and spawn an equally unbounded thread pool.
 MAX_DEEP_ANALYSIS_CAP = 20
 
+_AI_PROVIDERS = ("gemini", "anthropic", "ollama")
+
 
 @dataclass
 class AgentConfig:
@@ -27,6 +29,12 @@ class AgentConfig:
     ai_provider: str = "gemini"
     ai_provider_api_key: str = ""
     ai_model: str = ""  # Empty = use provider default
+
+    # Optional second provider, called once when the primary fails after its
+    # retry budget (PDE-338). Empty provider = no failover (the default).
+    ai_fallback_provider: str = ""
+    ai_fallback_api_key: str = ""
+    ai_fallback_model: str = ""  # Empty = fallback provider's default
 
     # Email
     email_from: str = ""
@@ -53,6 +61,8 @@ class AgentConfig:
         return (
             f"AgentConfig(ai_provider={self.ai_provider!r}, "
             f"ai_provider_api_key='***', ai_model={self.ai_model!r}, "
+            f"ai_fallback_provider={self.ai_fallback_provider!r}, "
+            f"ai_fallback_api_key='***', ai_fallback_model={self.ai_fallback_model!r}, "
             f"email_from={self.email_from!r}, email_password='***', "
             f"email_to={self.email_to!r}, email_smtp_host={self.email_smtp_host!r}, "
             f"email_smtp_port={self.email_smtp_port!r}, "
@@ -101,6 +111,9 @@ class AgentConfig:
             ai_provider=os.environ.get("AI_PROVIDER", "gemini").lower(),
             ai_provider_api_key=os.environ.get("AI_PROVIDER_API_KEY", ""),
             ai_model=os.environ.get("AI_MODEL", ""),
+            ai_fallback_provider=os.environ.get("AI_FALLBACK_PROVIDER", "").lower(),
+            ai_fallback_api_key=os.environ.get("AI_FALLBACK_API_KEY", ""),
+            ai_fallback_model=os.environ.get("AI_FALLBACK_MODEL", ""),
             email_from=os.environ.get("EMAIL_FROM", ""),
             email_password=os.environ.get("EMAIL_PASSWORD", ""),
             email_to=os.environ.get("EMAIL_TO", ""),
@@ -123,13 +136,28 @@ class AgentConfig:
         errors = []
 
         # Validate AI provider
-        if self.ai_provider not in ("gemini", "anthropic", "ollama"):
+        if self.ai_provider not in _AI_PROVIDERS:
             errors.append(
                 f"AI_PROVIDER={self.ai_provider!r} is invalid. "
                 "Use 'gemini', 'anthropic' or 'ollama'."
             )
         elif self.ai_provider != "ollama" and not self.ai_provider_api_key:
             errors.append("AI_PROVIDER_API_KEY is required")
+
+        # Validate the optional fallback provider (PDE-338)
+        if not self.ai_fallback_provider:
+            if self.ai_fallback_api_key or self.ai_fallback_model:
+                errors.append(
+                    "AI_FALLBACK_PROVIDER is required when AI_FALLBACK_API_KEY or "
+                    "AI_FALLBACK_MODEL is set"
+                )
+        elif self.ai_fallback_provider not in _AI_PROVIDERS:
+            errors.append(
+                f"AI_FALLBACK_PROVIDER={self.ai_fallback_provider!r} is invalid. "
+                "Use 'gemini', 'anthropic' or 'ollama'."
+            )
+        elif self.ai_fallback_provider != "ollama" and not self.ai_fallback_api_key:
+            errors.append("AI_FALLBACK_API_KEY is required when AI_FALLBACK_PROVIDER is set")
 
         # Validate email
         if not self.email_from:

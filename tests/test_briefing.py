@@ -319,6 +319,14 @@ class TestRenderFooter:
         assert "symbols scanned" not in body
         assert "*Generated in 42.0s | 3 candidates found | 1 deep analyses*" in body
 
+    def test_names_the_fallback_provider_when_it_wrote_the_briefing(self):
+        note = "AI: anthropic (fallback; gemini failed: APIError 503)"
+        body = render(golden_inputs(ai_note=note))
+        assert body.endswith(f"1 deep analyses | {note}*")
+
+    def test_no_ai_note_by_default(self):
+        assert "AI:" not in render(golden_inputs()).split("---")[-1]
+
 
 class TestRenderUnknownRegime:
     def test_header_says_unknown_and_nothing_is_flagged(self):
