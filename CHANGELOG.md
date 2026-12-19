@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.23.0](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.3...v2.23.0) (2026-12-19)
+
+
+### Features
+
+* **PDE-338:** add briefing AI provider failover ([#694](https://github.com/pdemirdjian/volume-price-analysis/issues/694)) ([5259bf9](https://github.com/pdemirdjian/volume-price-analysis/commit/5259bf91a24d0a4e47d69b66cfcd0c5f57502161))
+
+
+### Bug Fixes
+
+* **deps:** update dependency anthropic to ~=2.18.0 ([#686](https://github.com/pdemirdjian/volume-price-analysis/issues/686)) ([2f4cca6](https://github.com/pdemirdjian/volume-price-analysis/commit/2f4cca67d999ecbfd8a4273f870bba7da3214607))
+* **deps:** update dependency anthropic to ~=2.19.0 ([#691](https://github.com/pdemirdjian/volume-price-analysis/issues/691)) ([6d0b92e](https://github.com/pdemirdjian/volume-price-analysis/commit/6d0b92e20929f4f65c8fa8f152aea9e22fab449f))
+* **deps:** update dependency anthropic to ~=2.20.0 ([#695](https://github.com/pdemirdjian/volume-price-analysis/issues/695)) ([0263da6](https://github.com/pdemirdjian/volume-price-analysis/commit/0263da6a28db1c719e7cc5b74a07867331a5e54d))
+* **deps:** update dependency anthropic to ~=2.21.0 ([#700](https://github.com/pdemirdjian/volume-price-analysis/issues/700)) ([32c58e9](https://github.com/pdemirdjian/volume-price-analysis/commit/32c58e9970c93266072adcf83a3f004705401e5a))
+* **deps:** update dependency google-genai to ~=3.10.0 ([#701](https://github.com/pdemirdjian/volume-price-analysis/issues/701)) ([5658474](https://github.com/pdemirdjian/volume-price-analysis/commit/56584741ef97dd949d3cbcf6aa8eb0ebad7850fa))
+* **deps:** update dependency google-genai to ~=3.8.0 ([#688](https://github.com/pdemirdjian/volume-price-analysis/issues/688)) ([de2442c](https://github.com/pdemirdjian/volume-price-analysis/commit/de2442c86d43e73131b6d6e1d71e785884d7a5af))
+* **deps:** update dependency google-genai to ~=3.9.0 ([#692](https://github.com/pdemirdjian/volume-price-analysis/issues/692)) ([4aad021](https://github.com/pdemirdjian/volume-price-analysis/commit/4aad021acf973795f2daac4988309ca55688f98a))
+* **deps:** update dependency holidays to v0.111 ([#702](https://github.com/pdemirdjian/volume-price-analysis/issues/702)) ([f2fba56](https://github.com/pdemirdjian/volume-price-analysis/commit/f2fba56ae948cb1d831ed65f78d4960c1cee2bef))
+* **deps:** update python docker tag to v3.15.3 ([#698](https://github.com/pdemirdjian/volume-price-analysis/issues/698)) ([1cc4481](https://github.com/pdemirdjian/volume-price-analysis/commit/1cc448195625388f8535e64b7232e41102a54fd1))
+
+
+### Documentation
+
+* **agents:** add causality registration to add-indicator skill ([#693](https://github.com/pdemirdjian/volume-price-analysis/issues/693)) ([b2de6d5](https://github.com/pdemirdjian/volume-price-analysis/commit/b2de6d54c0412ad24c9ad44945ff50d80560d5c0))
+
 ## [2.22.3](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.22.2...v2.22.3) (2026-12-07)
 
 
