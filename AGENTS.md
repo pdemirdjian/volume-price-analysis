@@ -47,7 +47,7 @@ Issues are tracked in Paperclip (project `volume-price-analysis`), accessed via 
 
 ### Triage labels
 
-The five canonical state labels are used verbatim as Paperclip labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`); categories map `bug`→`Bug`, `enhancement`→`Feature` (the former Linear names). See `docs/agents/triage-labels.md`.
+The five canonical state labels are used verbatim as Paperclip labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`); categories map `bug`→`Bug`, `enhancement`→`Feature` (the former Linear names). Create any label that is missing before applying it. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

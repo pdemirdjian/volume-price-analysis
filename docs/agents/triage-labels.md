@@ -2,7 +2,7 @@
 
 The skills speak in terms of canonical triage roles. This file maps those roles to the actual
 label strings used in this repo's issue tracker (Paperclip, project `volume-price-analysis`; formerly Linear team `pdemirdjian`, now retired).
-Use the labels below; don't create duplicates.
+Use the labels below; if one doesn't exist in the project yet, create it before applying it (don't create duplicates).
 
 ## State roles
 
