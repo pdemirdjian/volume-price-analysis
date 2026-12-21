@@ -1,39 +1,39 @@
-# Issue tracker: Linear
+# Issue tracker: Paperclip
 
-Issues and specs for this repo live in Linear, workspace team **pdemirdjian** (issue keys `PDE-*`).
-Use the Linear MCP tools for all operations — there is no CLI.
+Issues and specs for this repo live in **Paperclip**, in the **volume-price-analysis** project (one Paperclip project per repo). Use the Paperclip tools (`create_task`, `get_task`, `search_tasks`, `comment_on_task`, `set_dependencies`); do not use `gh issue` — GitHub Issues is not the tracker for this repo.
+
+> **History:** this repo used to track work in Linear (team `PDE`). That team is **retired** and read-only history is kept in Linear. Issues were imported into Paperclip and each imported issue carries a link back to its Linear original. Older `PDE-*` references in code comments, commits and docs still point at those Linear issues.
 
 ## Conventions
 
-- **Create an issue**: `save_issue` with `team: "pdemirdjian"`, a title, and a markdown description.
-- **Read an issue**: `get_issue` with the `PDE-n` identifier; `list_comments` for its discussion.
-- **List issues**: `list_issues` filtered by `team`, `state`, or `label` as needed.
-- **Comment**: `save_comment` on the issue.
-- **Apply / remove labels**: `save_issue` with the `labels` field (pass the full resulting label set).
-- **Close**: `save_issue` setting status — `Canceled` for wontfix/rejected, `Done` for completed,
-  `Duplicate` for dupes.
-
-Statuses for the team: Backlog, Todo, In Progress, In Review, Done, Canceled, Duplicate.
-
-A bare `#42` or `PDE-42` in conversation refers to Linear issue `PDE-42`. GitHub Issues on the
-repo are not a request surface (only the Renovate dependency dashboard lives there).
+- **Create an issue**: `create_task` in the volume-price-analysis project, with a title and a markdown description (real newlines).
+- **Read an issue**: `get_task` by identifier; read the discussion via the task's comments.
+- **List issues**: `search_tasks` scoped to the volume-price-analysis project, filtered by label and status as needed.
+- **Comment on an issue**: `comment_on_task`.
+- **Apply / remove labels**: update the task's labels; use the triage labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` (see `docs/agents/triage-labels.md` where present).
+- **Close**: set the status to done (or cancelled for wontfix), with a closing comment.
 
 ## Pull requests as a triage surface
 
-**PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature
-requests; `/triage` reads this flag. PRs live on GitHub — use `gh pr view/diff/comment` there.)_
+**PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
+
+PRs live on GitHub. When a PR implements a Paperclip issue, link the issue in the PR title or body.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a Linear issue on team `pdemirdjian`.
+Create a Paperclip issue in the volume-price-analysis project.
 
 ## When a skill says "fetch the relevant ticket"
 
-Call `get_issue` with the `PDE-n` identifier, plus `list_comments`.
+`get_task` for the identifier, plus its comments for the discussion.
 
 ## Wayfinding operations
 
-The **map** is a Linear issue; **child tickets** are sub-issues created with `parentId` set to the
-map. Blocking uses a `Blocked by: PDE-n` line at the top of the child description (Linear
-blocking relations aren't exposed through the MCP tools). Claim by assigning yourself
-(`assignee: "me"`); resolve by commenting the answer and setting status `Done`.
+Used by `/wayfinder`. The **map** is a single Paperclip issue with **child** issues as tickets.
+
+- **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body.
+- **Child ticket**: a sub-issue of the map (set the parent when calling `create_task`). Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, assign the ticket to the driving dev.
+- **Blocking**: Paperclip issue dependencies (`set_dependencies`). A ticket is unblocked when every blocker is done.
+- **Frontier query**: list the map's open sub-issues; drop any with an open blocker or an assignee; first in map order wins.
+- **Claim**: assign the issue to yourself, the session's first write.
+- **Resolve**: comment the answer, move the issue to done, then append a context pointer to the map's Decisions-so-far.
