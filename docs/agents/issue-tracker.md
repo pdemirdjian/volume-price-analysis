@@ -1,15 +1,17 @@
 # Issue tracker: Paperclip
 
-Issues and specs for this repo live in **Paperclip**, in the **volume-price-analysis** project (one Paperclip project per repo). Use the Paperclip tools (`create_task`, `get_task`, `search_tasks`, `comment_on_task`, `set_dependencies`); do not use `gh issue` — GitHub Issues is not the tracker for this repo.
+Issues and specs for this repo live in **Paperclip**, in the **volume-price-analysis** project (one Paperclip project per repo). Use the Paperclip tools (`list_projects`, `create_task`, `search_tasks`, `get_task`, `comment_on_task`, `set_dependencies`); do not use `gh issue` — GitHub Issues is not the tracker for this repo.
 
 > **History:** this repo used to track work in Linear (team `PDE`). That team is **retired** and read-only history is kept in Linear. Issues were imported into Paperclip and each imported issue carries a link back to its Linear original. Older `PDE-*` references in code comments, commits and docs still point at those Linear issues.
 
 ## Conventions
 
-- **Create an issue**: `create_task` in the volume-price-analysis project, with a title and a markdown description (real newlines).
-- **Read an issue**: `get_task` by identifier; read the discussion via the task's comments.
-- **List issues**: `search_tasks` scoped to the volume-price-analysis project, filtered by label and status as needed.
-- **Comment on an issue**: `comment_on_task`.
+Paperclip issues have a human-readable key (e.g. `PET-12`) and a UUID. `get_task` and `set_dependencies` take the **UUID**, not the key.
+
+- **Create an issue**: call `list_projects` once to get the id of the **volume-price-analysis** project, then `create_task` with that `projectId`, a title, and a markdown description (real newlines).
+- **Find an issue**: `search_tasks` has no project filter. Search by text (`query`), `statuses` and/or `labelFilter`, then keep only results whose `projectId` equals the id of the **volume-price-analysis** project (from `list_projects`); other repos' issues share the same company. Follow `nextCursor` until it is null before treating a list as complete. Each result has an `id` (the UUID) and an `identifier` (the key).
+- **Read an issue**: take the UUID from `search_tasks` (or from the task you were assigned), then `get_task` with that UUID.
+- **Comment on an issue**: `comment_on_task` (on the task you are working on).
 - **Apply / remove labels**: update the task's labels; use the triage labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` (see `docs/agents/triage-labels.md` where present).
 - **Close**: set the status to done (or cancelled for wontfix), with a closing comment.
 
@@ -25,7 +27,7 @@ Create a Paperclip issue in the volume-price-analysis project.
 
 ## When a skill says "fetch the relevant ticket"
 
-`get_task` for the identifier, plus its comments for the discussion.
+Find the task with `search_tasks` (keeping only results whose `projectId` is the **volume-price-analysis** project's id), then `get_task` with its UUID, plus its comments for the discussion.
 
 ## Wayfinding operations
 
