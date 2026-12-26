@@ -3,6 +3,7 @@
 Key workflows in `.github/workflows/` (non-exhaustive):
 
 - **ci.yml**: Test matrix (ubuntu/macos/windows), ruff lint+format, mypy, Trivy filesystem scan, Hadolint, dependency-review (PRs only), Docker build + Trivy image scan
+- **retry-unacquired.yml**: Re-runs a failed CI run (up to attempt 3) when a `test` job got no hosted runner and nothing else failed for real; logic in `.github/scripts/retry_unacquired.py`
 - **pr-title.yml**: Conventional commit PR title validation (`feat:`, `fix:`, `chore:`, etc.)
 - **docker.yml**: Publish to ghcr.io on release
 - **release.yml**: Automated releases via release-please
