@@ -19,12 +19,6 @@ def _head_repo_id(run: dict[str, Any]) -> int | None:
     return (run.get("head_repository") or {}).get("id")
 
 
-def latest_results(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each job's newest result: a partial re-run may not list every job in the new attempt."""
-    by_attempt = sorted(jobs, key=lambda job: job["run_attempt"])
-    return list({job["name"]: job for job in by_attempt}.values())
-
-
 def skip_reason(
     run: dict[str, Any],
     jobs: list[dict[str, Any]],
@@ -76,8 +70,8 @@ def main() -> None:
         print(f"Not re-running {run_id}: it has already been re-run")
         return
 
-    all_jobs = gh_api(f"{base}/actions/runs/{run_id}/jobs?filter=all&per_page=100")["jobs"]
-    jobs = latest_results(all_jobs)
+    # An attempt's job list also holds the jobs it did not re-run, failed ones included.
+    jobs = gh_api(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
     annotations = {
         job["id"]: [a["message"] for a in gh_api(f"{base}/check-runs/{job['id']}/annotations")]
         for job in jobs

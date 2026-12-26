@@ -43,7 +43,7 @@ def _jobs(**conclusions):
         "ci-gate": "failure",
     }
     return [
-        {"id": number, "name": name, "conclusion": conclusion, "run_attempt": 1}
+        {"id": number, "name": name, "conclusion": conclusion}
         for number, (name, conclusion) in enumerate((defaults | conclusions).items())
     ]
 
@@ -159,34 +159,15 @@ def test_main_does_not_rerun(monkeypatch, run, jobs):
     assert _reruns(calls) == []
 
 
-def _partial_rerun_jobs(windows_attempt_two=None):
-    """Attempt 1 lost macOS and failed Windows; attempt 2 re-ran macOS only and lost it again."""
-    first = _jobs(**{"test (windows-latest)": "failure"})
-    names = ["test (macos-latest)", "docker", "ci-gate"]
-    if windows_attempt_two:
-        names.append("test (windows-latest)")
-    second = [
-        {**job, "id": job["id"] + 100, "run_attempt": 2} for job in first if job["name"] in names
-    ]
-    for job in second:
-        if job["name"] == "test (windows-latest)":
-            job["conclusion"] = windows_attempt_two
-    return second + first
-
-
-def test_failure_missing_from_the_latest_attempt_still_blocks(monkeypatch):
-    calls = _fake_api(monkeypatch, _run(run_attempt=2), _partial_rerun_jobs())
+def test_failure_carried_over_from_an_earlier_attempt_blocks(monkeypatch):
+    # Re-running only the macOS job lists the Windows failure in attempt 2 as well, under a new
+    # job ID (run 39088796059 attempt 2 carried over a failed docker-image job this way).
+    jobs = _jobs(**{"test (windows-latest)": "failure"})
+    calls = _fake_api(monkeypatch, _run(run_attempt=2), jobs)
     monkeypatch.setenv("RUN_ATTEMPT", "2")
     retry.main()
     assert _reruns(calls) == []
-    assert ("repos/owner/repo/actions/runs/99/jobs?filter=all&per_page=100",) in calls
-
-
-def test_newer_success_replaces_an_earlier_failure(monkeypatch):
-    calls = _fake_api(monkeypatch, _run(run_attempt=2), _partial_rerun_jobs("success"))
-    monkeypatch.setenv("RUN_ATTEMPT", "2")
-    retry.main()
-    assert len(_reruns(calls)) == 1
+    assert ("repos/owner/repo/actions/runs/99/attempts/2/jobs?per_page=100",) in calls
 
 
 def test_newer_run_on_a_later_page_supersedes(monkeypatch):
