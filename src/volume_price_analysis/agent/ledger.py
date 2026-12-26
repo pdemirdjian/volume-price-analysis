@@ -50,6 +50,8 @@ SCORECARD_WINDOW_DAYS = 90
 # Calendar days fetched ahead of the briefing date so the entry bar is present.
 _ENTRY_LOOKBACK_DAYS = 10
 _MAX_CONCURRENT_FETCHES = 4
+# Every grade is also measured against this benchmark over the same bars.
+BENCHMARK_SYMBOL = "SPY"
 
 Row = dict[str, Any]
 
@@ -187,12 +189,37 @@ def _first_touch(
     return None if stop is None else False, None if target is None else False
 
 
+def _benchmark_return(
+    benchmark: pd.DataFrame | None, entry_date: date, exit_date: date
+) -> float | None:
+    """The benchmark's close-to-close return between two bar dates, or None.
+
+    None when there is no benchmark data or it lacks either bar: a gap must
+    never be graded as a zero return.
+    """
+    if benchmark is None or benchmark.empty:
+        return None
+    closes = pd.Series(
+        benchmark["Close"].astype(float).to_numpy(),
+        index=pd.to_datetime(benchmark["Date"]).dt.date,
+    )
+    closes = closes[~closes.index.duplicated(keep="last")]
+    try:
+        start, end = float(closes[entry_date]), float(closes[exit_date])
+    except KeyError:
+        return None
+    if not (math.isfinite(start) and math.isfinite(end)) or start <= 0 or end <= 0:
+        return None
+    return end / start - 1
+
+
 def grade_pick(
     row: Mapping[str, Any],
     data: pd.DataFrame,
     *,
     as_of: date,
     horizons: Sequence[int] | None = None,
+    benchmark: pd.DataFrame | None = None,
 ) -> list[Row]:
     """Grade rows for each requested horizon of a pick row that has elapsed in ``data``.
 
@@ -201,6 +228,11 @@ def grade_pick(
     close-to-close from the entry bar (``backtest.forward_returns``), signed so
     that positive means the pick's direction was right. A row with no usable
     recorded ``price`` gets no grade rows.
+
+    With ``benchmark`` bars, a grade also carries ``benchmark_return`` (the
+    benchmark's close-to-close return over the same entry and exit bars, signed
+    like ``signed_return``) and ``excess_return`` (``signed_return`` minus it).
+    When the benchmark lacks either bar the two fields are left off.
     """
     price = _entry_price(row)
     if price is None:
@@ -227,19 +259,32 @@ def grade_pick(
             stop=None if stop is None else stop * scale,
             target=None if target is None else target * scale,
         )
-        grades.append(
-            {
-                "schema": SCHEMA_VERSION,
-                "kind": "grade",
-                "briefing_date": row["briefing_date"],
-                "symbol": row["symbol"],
-                "horizon": horizon,
-                "exit_date": dates.iloc[entry + horizon].isoformat(),
-                "signed_return": round(forward if bullish else -forward, 6),
-                "stop_hit": stop_hit,
-                "target_hit": target_hit,
-            }
-        )
+        signed_return = round(forward if bullish else -forward, 6)
+        grade: Row = {
+            "schema": SCHEMA_VERSION,
+            "kind": "grade",
+            "briefing_date": row["briefing_date"],
+            "symbol": row["symbol"],
+            "horizon": horizon,
+            "exit_date": dates.iloc[entry + horizon].isoformat(),
+            "signed_return": signed_return,
+            "stop_hit": stop_hit,
+            "target_hit": target_hit,
+        }
+        raw = _benchmark_return(benchmark, dates.iloc[entry], dates.iloc[entry + horizon])
+        if benchmark is not None and raw is None:
+            logger.warning(
+                "Ledger benchmark %s lacks a usable bar on %s or %s; %s graded without it",
+                BENCHMARK_SYMBOL,
+                dates.iloc[entry],
+                dates.iloc[entry + horizon],
+                row["symbol"],
+            )
+        if raw is not None:
+            benchmark_return = round(raw if bullish else -raw, 6)
+            grade["benchmark_return"] = benchmark_return
+            grade["excess_return"] = round(signed_return - benchmark_return, 6)
+        grades.append(grade)
     return grades
 
 
@@ -248,9 +293,13 @@ def grade_ledger(
 ) -> list[Row]:
     """The grade rows now due for a ledger's pick rows. Writes nothing.
 
-    One fetch per symbol with a due horizon. A symbol whose fetch or grading
-    fails is logged and skipped; it is retried on the next run. Pick rows with
-    no usable recorded ``price`` are never graded and cost no fetch.
+    One fetch per symbol with a due horizon, plus one for the SPY benchmark per
+    run, which due SPY picks share. SPY is not fetched for the benchmark unless
+    there is a grade to measure. A symbol whose fetch or grading fails is logged
+    and skipped; it is retried on the next run. A failed benchmark fetch is logged
+    and the grades are written without the benchmark fields, except SPY picks,
+    which wait for the next run. Pick rows with no usable recorded ``price`` are
+    never graded and cost no fetch.
     """
     done = {_key(row) for row in rows if row.get("kind") == "grade"}
     due: dict[str, list[tuple[Mapping[str, Any], list[int]]]] = {}
@@ -278,23 +327,57 @@ def grade_ledger(
     if not due:
         return []
 
-    def grade_symbol(symbol: str) -> list[Row]:
-        picks = due[symbol]
-        start = min(date.fromisoformat(row["briefing_date"]) for row, _ in picks)
-        start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
+    earliest = min(
+        date.fromisoformat(row["briefing_date"]) for picks in due.values() for row, _ in picks
+    ) - timedelta(days=_ENTRY_LOOKBACK_DAYS)
+
+    def grade_symbol(
+        symbol: str, data: pd.DataFrame, benchmark: pd.DataFrame | None = None
+    ) -> list[Row]:
         try:
-            data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
             return [
                 grade
-                for row, horizons in picks
-                for grade in grade_pick(row, data, as_of=as_of, horizons=horizons)
+                for row, horizons in due[symbol]
+                for grade in grade_pick(
+                    row, data, as_of=as_of, horizons=horizons, benchmark=benchmark
+                )
             ]
         except Exception:
             logger.warning("Ledger grading failed for %s", symbol, exc_info=True)
             return []
 
+    def fetch_gradeable(symbol: str) -> pd.DataFrame | None:
+        """The symbol's bars, if they yield at least one grade."""
+        start = min(date.fromisoformat(row["briefing_date"]) for row, _ in due[symbol])
+        start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
+        try:
+            data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
+        except Exception:
+            logger.warning("Ledger grading failed for %s", symbol, exc_info=True)
+            return None
+        return data if grade_symbol(symbol, data) else None
+
+    symbols = sorted(set(due) - {BENCHMARK_SYMBOL})
     with ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_FETCHES) as pool:
-        return [grade for grades in pool.map(grade_symbol, sorted(due)) for grade in grades]
+        fetched = zip(symbols, pool.map(fetch_gradeable, symbols), strict=True)
+        frames = {symbol: data for symbol, data in fetched if data is not None}
+
+    benchmark: pd.DataFrame | None = None
+    if frames or BENCHMARK_SYMBOL in due:
+        try:
+            benchmark = source.fetch(
+                BENCHMARK_SYMBOL, start=earliest.isoformat(), end=as_of.isoformat()
+            )
+        except Exception:
+            logger.warning("Ledger benchmark fetch failed for %s", BENCHMARK_SYMBOL, exc_info=True)
+    if benchmark is not None and BENCHMARK_SYMBOL in due:
+        frames[BENCHMARK_SYMBOL] = benchmark  # starts early enough for every pick
+
+    return [
+        grade
+        for symbol in sorted(frames)
+        for grade in grade_symbol(symbol, frames[symbol], benchmark)
+    ]
 
 
 _SCORECARD_HEADER = "| Picks | 5d | 10d | Holding period |"
@@ -310,6 +393,10 @@ def scorecard_table(
 ) -> str:
     """Hit rate and mean signed return per horizon as a fixed markdown table.
 
+    A cell whose grades carry ``excess_return`` shows their mean as ``xs`` (vs
+    SPY) and ``n`` counts those grades; grades without it are left out of the
+    excess mean, never counted as zero. A cell with none shows ``n=`` of all.
+
     Rows are the conviction labels, then picks aligned with the regime against
     counter-regime ones. A hit is a positive signed return. ``as_of`` limits the
     table to picks whose briefing date falls in the trailing ``window_days``;
@@ -318,7 +405,7 @@ def scorecard_table(
     rows = list(rows)
     picks = {_key(row)[1:3]: row for row in rows if row.get("kind", "pick") == "pick"}
     cutoff = None if as_of is None else (as_of - timedelta(days=window_days)).isoformat()
-    cells: dict[tuple[str, int], list[float]] = {}
+    cells: dict[tuple[str, int], list[tuple[float, float | None]]] = {}
     for grade in rows:
         pick = picks.get(_key(grade)[1:3])
         if grade.get("kind") != "grade" or pick is None:
@@ -328,6 +415,9 @@ def scorecard_table(
         signed, horizon = grade.get("signed_return"), grade.get("horizon")
         if not isinstance(signed, (int, float)):
             continue
+        excess = grade.get("excess_return")
+        if isinstance(excess, bool) or not isinstance(excess, (int, float)):
+            excess = None
         columns = [i for i, fixed in enumerate(FIXED_HORIZONS) if horizon == fixed]
         if horizon == pick.get("holding_period"):
             columns.append(len(FIXED_HORIZONS))
@@ -337,20 +427,28 @@ def scorecard_table(
         )
         for group in groups:
             for column in columns:
-                cells.setdefault((str(group), column), []).append(float(signed))
+                cells.setdefault((str(group), column), []).append(
+                    (float(signed), None if excess is None else float(excess))
+                )
     if not cells:
         return ""
     lines = [_SCORECARD_HEADER, _SCORECARD_RULE]
     for group in _SCORECARD_GROUPS:
         row_cells = []
         for column in range(len(FIXED_HORIZONS) + 1):
-            returns = cells.get((group, column))
-            if not returns:
+            cell = cells.get((group, column))
+            if not cell:
                 row_cells.append("—")
                 continue
+            returns = [signed for signed, _ in cell]
+            excesses = [xs for _, xs in cell if xs is not None]
             hit_rate = sum(r > 0 for r in returns) / len(returns)
             mean = sum(returns) / len(returns)
-            row_cells.append(f"{hit_rate:.0%} / {mean:+.2%} (n={len(returns)})")
+            if excesses:
+                detail = f"xs {sum(excesses) / len(excesses):+.2%}, n={len(excesses)}"
+            else:
+                detail = f"n={len(returns)}"
+            row_cells.append(f"{hit_rate:.0%} / {mean:+.2%} ({detail})")
         lines.append(f"| {group} | {' | '.join(row_cells)} |")
     return "\n".join(lines)
 
@@ -370,7 +468,15 @@ def _report(rows: Sequence[Mapping[str, Any]]) -> str:
             touched = (
                 "stop" if grade.get("stop_hit") else "target" if grade.get("target_hit") else ""
             )
-            outcomes.append(f"{grade['horizon']}d {grade['signed_return']:+.2%} {touched}".rstrip())
+            excess = grade.get("excess_return")
+            versus = (
+                f" (xs {excess:+.2%})"
+                if isinstance(excess, (int, float)) and not isinstance(excess, bool)
+                else ""
+            )
+            outcomes.append(
+                f"{grade['horizon']}d {grade['signed_return']:+.2%}{versus} {touched}".rstrip()
+            )
         lines.append(
             f"{row.get('briefing_date')} {row.get('symbol')} {row.get('direction')} "
             f"{row.get('conviction')}: {', '.join(outcomes) or 'ungraded'}"

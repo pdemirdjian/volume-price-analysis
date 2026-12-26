@@ -14,14 +14,14 @@
 
 ## Scorecard
 
-Past picks from the trailing 90 days, by trading-day horizon: hit rate / mean direction-signed return (n = graded picks).
+Past picks from the trailing 90 days, by trading-day horizon: hit rate / mean direction-signed return (xs = mean excess vs SPY; n = graded picks with excess, else all graded).
 
 | Picks | 5d | 10d | Holding period |
 |---|---|---|---|
-| HIGH | 100% / +2.10% (n=1) | 100% / +3.40% (n=1) | 100% / +5.00% (n=1) |
+| HIGH | 100% / +2.10% (xs +1.10%, n=1) | 100% / +3.40% (xs +0.40%, n=1) | 100% / +5.00% (xs +2.00%, n=1) |
 | MEDIUM | 0% / -1.20% (n=1) | 100% / +0.80% (n=1) | — |
 | LOW | — | — | — |
-| aligned | 100% / +2.10% (n=1) | 100% / +3.40% (n=1) | 100% / +5.00% (n=1) |
+| aligned | 100% / +2.10% (xs +1.10%, n=1) | 100% / +3.40% (xs +0.40%, n=1) | 100% / +5.00% (xs +2.00%, n=1) |
 | counter-regime | 0% / -1.20% (n=1) | 100% / +0.80% (n=1) | — |
 
 ## Executive Summary

@@ -50,6 +50,11 @@ def _frame(closes=None, lows=None, highs=None) -> pd.DataFrame:
     )
 
 
+def _spy_frame(**closes) -> pd.DataFrame:
+    """`_frame` for the SPY benchmark; closes are keyed ``i5=...`` style by bar index."""
+    return _frame(closes={int(k[1:]): v for k, v in closes.items()})
+
+
 def _pick_row(**overrides) -> dict:
     return {
         "schema": 1,
@@ -311,13 +316,15 @@ class TestGradeStopTarget:
 
 class TestGradeLedger:
     def test_grades_due_rows_through_the_data_source(self):
-        source = InMemoryDataSource(frames={"AAPL": _frame(closes={EXIT_5: 105.0})})
+        source = InMemoryDataSource(
+            frames={"AAPL": _frame(closes={EXIT_5: 105.0}), "SPY": _frame()}
+        )
 
         grades = grade_ledger([_pick_row()], source, as_of=AS_OF)
 
         assert [g["horizon"] for g in grades] == [5, 10, 14]
         assert grades[0]["signed_return"] == pytest.approx(0.05)
-        assert source.fetch_calls == ["AAPL"]
+        assert sorted(source.fetch_calls) == ["AAPL", "SPY"]
 
     def test_already_graded_horizons_are_skipped(self):
         source = InMemoryDataSource(frames={"AAPL": _frame()})
@@ -338,7 +345,10 @@ class TestGradeLedger:
         # Catch-up after an outage: every horizon elapsed months ago (well over
         # 20 sessions), and the history is still available.
         source = InMemoryDataSource(
-            frames={"AAPL": _frame(closes={EXIT_5: 105.0, EXIT_10: 110.0, EXIT_14: 90.0})}
+            frames={
+                "AAPL": _frame(closes={EXIT_5: 105.0, EXIT_10: 110.0, EXIT_14: 90.0}),
+                "SPY": _frame(),
+            }
         )
 
         grades = _by_horizon(grade_ledger([_pick_row()], source, as_of=date(2027, 1, 4)))
@@ -348,7 +358,7 @@ class TestGradeLedger:
             10: pytest.approx(0.10),
             14: pytest.approx(-0.10),
         }
-        assert source.fetch_calls == ["AAPL"]
+        assert sorted(source.fetch_calls) == ["AAPL", "SPY"]
 
     def test_overdue_horizon_is_caught_up_alongside_already_graded_ones(self):
         source = InMemoryDataSource(frames={"AAPL": _frame(closes={EXIT_14: 103.0})})
@@ -383,7 +393,8 @@ class TestGradeLedger:
 
     def test_one_fetch_per_symbol_and_a_failing_symbol_is_skipped(self, caplog):
         source = InMemoryDataSource(
-            frames={"AAPL": _frame()}, errors={"GONE": ValueError("No data found")}
+            frames={"AAPL": _frame(), "SPY": _frame()},
+            errors={"GONE": ValueError("No data found")},
         )
         rows = [
             _pick_row(),
@@ -399,8 +410,121 @@ class TestGradeLedger:
             ("AAPL", "2026-08-10"),
             ("AAPL", "2026-08-11"),
         }
-        assert sorted(source.fetch_calls) == ["AAPL", "GONE"]
+        assert sorted(source.fetch_calls) == ["AAPL", "GONE", "SPY"]
         assert "Ledger grading failed for GONE" in caplog.text
+
+
+class TestBenchmark:
+    def test_bullish_pick_is_graded_against_spy_over_the_same_bars(self):
+        source = InMemoryDataSource(
+            frames={
+                "AAPL": _frame(closes={EXIT_5: 105.0}),
+                "SPY": _spy_frame(i9=102.0),
+            }
+        )
+
+        grade = _by_horizon(grade_ledger([_pick_row()], source, as_of=AS_OF))[5]
+
+        assert grade["signed_return"] == pytest.approx(0.05)
+        assert grade["benchmark_return"] == pytest.approx(0.02)
+        assert grade["excess_return"] == pytest.approx(0.03)
+
+    def test_bearish_benchmark_is_signed_like_the_pick(self):
+        # AAPL falls 5% (bearish pick right: +5%); SPY falls 2% (signed +2%).
+        source = InMemoryDataSource(
+            frames={
+                "AAPL": _frame(closes={EXIT_5: 95.0}),
+                "SPY": _spy_frame(i9=98.0),
+            }
+        )
+        row = _pick_row(direction="bearish", stop=110.0, target=80.0)
+
+        grade = _by_horizon(grade_ledger([row], source, as_of=AS_OF))[5]
+
+        assert grade["signed_return"] == pytest.approx(0.05)
+        assert grade["benchmark_return"] == pytest.approx(0.02)
+        assert grade["excess_return"] == pytest.approx(0.03)
+
+    def test_bearish_pick_that_lags_a_falling_market_has_negative_excess(self):
+        source = InMemoryDataSource(
+            frames={"AAPL": _frame(closes={EXIT_5: 99.0}), "SPY": _spy_frame(i9=95.0)}
+        )
+        row = _pick_row(direction="bearish", stop=110.0, target=80.0)
+
+        grade = _by_horizon(grade_ledger([row], source, as_of=AS_OF))[5]
+
+        assert grade["excess_return"] == pytest.approx(0.01 - 0.05)
+
+    def test_spy_is_fetched_once_for_many_picks(self):
+        source = InMemoryDataSource(frames={"AAPL": _frame(), "MSFT": _frame(), "SPY": _frame()})
+        # The SPY pick is later than the others, so its own fetch would miss the cache.
+        rows = [
+            _pick_row(),
+            _pick_row(symbol="MSFT"),
+            _pick_row(symbol="SPY", briefing_date="2026-08-11"),
+        ]
+
+        grades = grade_ledger(rows, source, as_of=AS_OF)
+
+        assert source.fetch_calls.count("SPY") == 1
+        assert [g["excess_return"] for g in grades if g["symbol"] == "SPY"] == [0.0, 0.0, 0.0]
+
+    def test_spy_fetch_failure_still_grades_without_benchmark_fields(self, caplog):
+        source = InMemoryDataSource(
+            frames={"AAPL": _frame(closes={EXIT_5: 105.0})},
+            errors={"SPY": ValueError("No data found")},
+        )
+
+        with caplog.at_level(logging.WARNING):
+            grades = grade_ledger([_pick_row()], source, as_of=AS_OF)
+
+        assert [g["horizon"] for g in grades] == [5, 10, 14]
+        assert grades[0]["signed_return"] == pytest.approx(0.05)
+        assert all("benchmark_return" not in g and "excess_return" not in g for g in grades)
+        assert "Ledger benchmark fetch failed for SPY" in caplog.text
+
+    def test_spy_pick_waits_for_the_next_run_when_the_spy_fetch_fails(self):
+        source = InMemoryDataSource(
+            frames={"AAPL": _frame()}, errors={"SPY": ValueError("No data found")}
+        )
+
+        grades = grade_ledger([_pick_row(), _pick_row(symbol="SPY")], source, as_of=AS_OF)
+
+        assert {g["symbol"] for g in grades} == {"AAPL"}
+        assert source.fetch_calls.count("SPY") == 1
+
+    def test_missing_spy_bars_leave_the_fields_off_rather_than_zero(self, caplog):
+        spy = _frame().iloc[:EXIT_5].reset_index(drop=True)  # no exit bar for 5d
+        source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": spy})
+
+        with caplog.at_level(logging.WARNING):
+            grades = _by_horizon(grade_ledger([_pick_row()], source, as_of=AS_OF))
+
+        assert "excess_return" not in grades[5]
+        assert grades[10].get("excess_return") is None
+        assert "Ledger benchmark SPY lacks a usable bar" in caplog.text
+
+    @pytest.mark.parametrize("bad_close", [0.0, -1.0])
+    def test_non_positive_spy_exit_close_leaves_the_fields_off(self, bad_close):
+        source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": _spy_frame(i9=bad_close)})
+
+        grade = _by_horizon(grade_ledger([_pick_row()], source, as_of=AS_OF))[5]
+
+        assert "benchmark_return" not in grade and "excess_return" not in grade
+
+    def test_no_spy_fetch_when_a_due_horizon_yields_no_grade(self):
+        # A holiday: weekdays say 5d is due, but the history is one bar short.
+        short = _frame().iloc[:EXIT_5].reset_index(drop=True)
+        source = InMemoryDataSource(frames={"AAPL": short, "SPY": _frame()})
+
+        assert grade_ledger([_pick_row()], source, as_of=AS_OF) == []
+        assert source.fetch_calls == ["AAPL"]
+
+    def test_no_spy_fetch_when_nothing_is_due(self):
+        source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": _frame()})
+
+        assert grade_ledger([_pick_row()], source, as_of=date(2026, 8, 14)) == []
+        assert source.fetch_calls == []
 
 
 class TestScorecardTable:
@@ -426,6 +550,25 @@ class TestScorecardTable:
             "| counter-regime | 100% / +3.00% (n=1) | 100% / +5.00% (n=1) | — |"
         )
 
+    def test_excess_is_shown_and_old_rows_are_left_out_of_it(self):
+        rows = [
+            _pick_row(),
+            _grade_row(5, 0.04, excess_return=0.01),
+            _pick_row(symbol="MSFT"),
+            _grade_row(5, 0.02, symbol="MSFT"),  # pre-benchmark row
+            _pick_row(symbol="NVDA"),
+            _grade_row(5, 0.06, symbol="NVDA", excess_return=0.03),
+        ]
+
+        table = scorecard_table(rows)
+
+        # Raw mean covers all three rows; xs and n cover only the two with excess.
+        assert "| HIGH | 100% / +4.00% (xs +2.00%, n=2) | — | — |" in table
+
+    def test_cell_without_any_excess_keeps_the_raw_format(self):
+        rows = [_pick_row(), _grade_row(5, 0.04)]
+        assert "| HIGH | 100% / +4.00% (n=1) | — | — |" in scorecard_table(rows)
+
     def test_holding_period_matching_a_fixed_horizon_fills_both_columns(self):
         rows = [_pick_row(holding_period=10), _grade_row(10, 0.02)]
         assert "| HIGH | — | 100% / +2.00% (n=1) | 100% / +2.00% (n=1) |" in scorecard_table(rows)
@@ -439,6 +582,14 @@ class TestScorecardTable:
         assert scorecard_table(self.ROWS, as_of=date(2026, 12, 1)) == ""
         assert scorecard_table(self.ROWS, as_of=date(2026, 12, 1), window_days=365) != ""
         assert scorecard_table(self.ROWS) != ""
+
+
+class TestReport:
+    def test_boolean_excess_is_ignored(self):
+        from volume_price_analysis.agent.ledger import _report
+
+        rows = [_pick_row(), _grade_row(5, 0.04, excess_return=True)]
+        assert "xs" not in _report(rows).splitlines()[-1]
 
 
 class TestCli:
