@@ -156,7 +156,7 @@ after it.
 | `excess_return` | number, optional | `signed_return - benchmark_return`; positive means the pick beat SPY in its predicted direction (for a bearish pick, it fell more than SPY did) |
 
 `benchmark_return` and `excess_return` are append-only additions (`schema` stays 1).
-`grade_ledger` fetches SPY once per run, only when a grade is due; if that fetch fails
+`grade_ledger` fetches SPY once per run, only when there is a grade to write; if that fetch fails
 or SPY lacks either bar, the grade row is still written without the two fields (never
 zeros). A due SPY pick shares that one fetch, so if it fails the SPY pick is graded on a
 later run instead. Older grade rows without them are left out of excess aggregates, not

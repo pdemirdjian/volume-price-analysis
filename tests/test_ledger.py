@@ -493,14 +493,24 @@ class TestBenchmark:
         assert {g["symbol"] for g in grades} == {"AAPL"}
         assert source.fetch_calls.count("SPY") == 1
 
-    def test_missing_spy_bars_leave_the_fields_off_rather_than_zero(self):
+    def test_missing_spy_bars_leave_the_fields_off_rather_than_zero(self, caplog):
         spy = _frame().iloc[:EXIT_5].reset_index(drop=True)  # no exit bar for 5d
         source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": spy})
 
-        grades = _by_horizon(grade_ledger([_pick_row()], source, as_of=AS_OF))
+        with caplog.at_level(logging.WARNING):
+            grades = _by_horizon(grade_ledger([_pick_row()], source, as_of=AS_OF))
 
         assert "excess_return" not in grades[5]
         assert grades[10].get("excess_return") is None
+        assert "Ledger benchmark SPY lacks a bar" in caplog.text
+
+    def test_no_spy_fetch_when_a_due_horizon_yields_no_grade(self):
+        # A holiday: weekdays say 5d is due, but the history is one bar short.
+        short = _frame().iloc[:EXIT_5].reset_index(drop=True)
+        source = InMemoryDataSource(frames={"AAPL": short, "SPY": _frame()})
+
+        assert grade_ledger([_pick_row()], source, as_of=AS_OF) == []
+        assert source.fetch_calls == ["AAPL"]
 
     def test_no_spy_fetch_when_nothing_is_due(self):
         source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": _frame()})

@@ -272,6 +272,14 @@ def grade_pick(
             "target_hit": target_hit,
         }
         raw = _benchmark_return(benchmark, dates.iloc[entry], dates.iloc[entry + horizon])
+        if benchmark is not None and raw is None:
+            logger.warning(
+                "Ledger benchmark %s lacks a bar on %s or %s; %s graded without it",
+                BENCHMARK_SYMBOL,
+                dates.iloc[entry],
+                dates.iloc[entry + horizon],
+                row["symbol"],
+            )
         if raw is not None:
             benchmark_return = round(raw if bullish else -raw, 6)
             grade["benchmark_return"] = benchmark_return
@@ -286,11 +294,12 @@ def grade_ledger(
     """The grade rows now due for a ledger's pick rows. Writes nothing.
 
     One fetch per symbol with a due horizon, plus one for the SPY benchmark per
-    run (none when nothing is due), which due SPY picks share. A symbol whose fetch
-    or grading fails is logged and skipped; it is retried on the next run. A failed benchmark fetch
-    is logged and the grades are written without the benchmark fields, except SPY
-    picks, which wait for the next run. Pick rows with no usable recorded
-    ``price`` are never graded and cost no fetch.
+    run, which due SPY picks share. SPY is not fetched for the benchmark unless
+    there is a grade to measure. A symbol whose fetch or grading fails is logged
+    and skipped; it is retried on the next run. A failed benchmark fetch is logged
+    and the grades are written without the benchmark fields, except SPY picks,
+    which wait for the next run. Pick rows with no usable recorded ``price`` are
+    never graded and cost no fetch.
     """
     done = {_key(row) for row in rows if row.get("kind") == "grade"}
     due: dict[str, list[tuple[Mapping[str, Any], list[int]]]] = {}
@@ -321,29 +330,14 @@ def grade_ledger(
     earliest = min(
         date.fromisoformat(row["briefing_date"]) for picks in due.values() for row, _ in picks
     ) - timedelta(days=_ENTRY_LOOKBACK_DAYS)
-    benchmark: pd.DataFrame | None
-    try:
-        benchmark = source.fetch(
-            BENCHMARK_SYMBOL, start=earliest.isoformat(), end=as_of.isoformat()
-        )
-    except Exception:
-        logger.warning("Ledger benchmark fetch failed for %s", BENCHMARK_SYMBOL, exc_info=True)
-        benchmark = None
 
-    def grade_symbol(symbol: str) -> list[Row]:
-        picks = due[symbol]
-        start = min(date.fromisoformat(row["briefing_date"]) for row, _ in picks)
-        start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
+    def grade_symbol(
+        symbol: str, data: pd.DataFrame, benchmark: pd.DataFrame | None = None
+    ) -> list[Row]:
         try:
-            if symbol != BENCHMARK_SYMBOL:
-                data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
-            elif benchmark is not None:
-                data = benchmark  # starts early enough for every pick
-            else:
-                return []  # the shared fetch already failed; graded next run
             return [
                 grade
-                for row, horizons in picks
+                for row, horizons in due[symbol]
                 for grade in grade_pick(
                     row, data, as_of=as_of, horizons=horizons, benchmark=benchmark
                 )
@@ -352,8 +346,38 @@ def grade_ledger(
             logger.warning("Ledger grading failed for %s", symbol, exc_info=True)
             return []
 
+    def fetch_gradeable(symbol: str) -> pd.DataFrame | None:
+        """The symbol's bars, if they yield at least one grade."""
+        start = min(date.fromisoformat(row["briefing_date"]) for row, _ in due[symbol])
+        start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
+        try:
+            data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
+        except Exception:
+            logger.warning("Ledger grading failed for %s", symbol, exc_info=True)
+            return None
+        return data if grade_symbol(symbol, data) else None
+
+    symbols = sorted(set(due) - {BENCHMARK_SYMBOL})
     with ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_FETCHES) as pool:
-        return [grade for grades in pool.map(grade_symbol, sorted(due)) for grade in grades]
+        fetched = zip(symbols, pool.map(fetch_gradeable, symbols), strict=True)
+        frames = {symbol: data for symbol, data in fetched if data is not None}
+
+    benchmark: pd.DataFrame | None = None
+    if frames or BENCHMARK_SYMBOL in due:
+        try:
+            benchmark = source.fetch(
+                BENCHMARK_SYMBOL, start=earliest.isoformat(), end=as_of.isoformat()
+            )
+        except Exception:
+            logger.warning("Ledger benchmark fetch failed for %s", BENCHMARK_SYMBOL, exc_info=True)
+    if benchmark is not None and BENCHMARK_SYMBOL in due:
+        frames[BENCHMARK_SYMBOL] = benchmark  # starts early enough for every pick
+
+    return [
+        grade
+        for symbol in sorted(frames)
+        for grade in grade_symbol(symbol, frames[symbol], benchmark)
+    ]
 
 
 _SCORECARD_HEADER = "| Picks | 5d | 10d | Holding period |"
