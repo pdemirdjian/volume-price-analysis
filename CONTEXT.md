@@ -152,13 +152,23 @@ after it.
 | `exit_date` | string | date of the exit bar |
 | `signed_return` | number | close-to-close return from the entry bar (`backtest.forward_returns`), direction-signed: positive means the pick was right |
 | `stop_hit`, `target_hit` | bool or null | which level daily Low/High touched first within the horizon; a bar touching both counts as the stop; null when the pick row has no such level |
+| `benchmark_return` | number, optional | SPY's close-to-close return over the same entry and exit bars, signed like `signed_return` (negated for bearish picks) |
+| `excess_return` | number, optional | `signed_return - benchmark_return`; positive means the pick beat SPY in its predicted direction (for a bearish pick, it fell more than SPY did) |
+
+`benchmark_return` and `excess_return` are append-only additions (`schema` stays 1).
+`grade_ledger` fetches SPY once per run, only when there is a grade to write; if that fetch fails
+or SPY lacks either bar, the grade row is still written without the two fields (never
+zeros). A due SPY pick shares that one fetch, so if it fails the SPY pick is graded on a
+later run instead. Older grade rows without them are left out of excess aggregates, not
+counted as zero.
 
 `grade_ledger` computes the grade rows now due through the `DataSource` and
 writes nothing; `append_rows` is the only writer and is idempotent. The briefing
 grades on every AI-path run and appends the new grade rows together with the
 day's pick rows after the send. `scorecard_table` aggregates grade rows into hit
 rate (share of positive `signed_return`) and mean `signed_return` per horizon, by
-conviction and by regime alignment; the Briefing module renders it as the
+conviction and by regime alignment, plus the mean excess vs SPY (`xs`) where grade rows
+carry it, whose `n` counts only those rows; the Briefing module renders it as the
 scorecard over the trailing `SCORECARD_WINDOW_DAYS` (90).
 `python -m volume_price_analysis.agent.ledger grade [--dry-run]` grades on
 demand and `... ledger report` dumps the whole ledger.
