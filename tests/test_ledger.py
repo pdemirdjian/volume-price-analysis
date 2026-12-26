@@ -550,6 +550,14 @@ class TestScorecardTable:
         assert scorecard_table(self.ROWS) != ""
 
 
+class TestReport:
+    def test_boolean_excess_is_ignored(self):
+        from volume_price_analysis.agent.ledger import _report
+
+        rows = [_pick_row(), _grade_row(5, 0.04, excess_return=True)]
+        assert "xs" not in _report(rows).splitlines()[-1]
+
+
 class TestCli:
     @pytest.fixture
     def ledger(self, tmp_path, monkeypatch):

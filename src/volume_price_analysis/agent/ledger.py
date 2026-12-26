@@ -439,7 +439,11 @@ def _report(rows: Sequence[Mapping[str, Any]]) -> str:
                 "stop" if grade.get("stop_hit") else "target" if grade.get("target_hit") else ""
             )
             excess = grade.get("excess_return")
-            versus = f" (xs {excess:+.2%})" if isinstance(excess, (int, float)) else ""
+            versus = (
+                f" (xs {excess:+.2%})"
+                if isinstance(excess, (int, float)) and not isinstance(excess, bool)
+                else ""
+            )
             outcomes.append(
                 f"{grade['horizon']}d {grade['signed_return']:+.2%}{versus} {touched}".rstrip()
             )
