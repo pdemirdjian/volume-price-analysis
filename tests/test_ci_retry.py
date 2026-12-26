@@ -114,6 +114,15 @@ def test_newer_run_from_another_repository_does_not_supersede(head_repository):
     assert _reason(branch_runs=[other, _run()]) is None
 
 
+@pytest.mark.parametrize(
+    ("found", "reason"),
+    [(999, None), (1000, "too many runs on this branch name to rule out a newer one")],
+)
+def test_capped_run_search_is_not_retried(found, reason):
+    fork = _run(run_number=11, head_repository={"id": 2})
+    assert _reason(branch_runs=[fork] * found) == reason
+
+
 def _fake_api(monkeypatch, run, jobs, run_pages=None):
     calls = []
 

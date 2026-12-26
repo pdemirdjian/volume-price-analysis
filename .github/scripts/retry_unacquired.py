@@ -10,6 +10,8 @@ from typing import Any
 
 NOT_ACQUIRED = "was not acquired by Runner of type hosted"
 MAX_ATTEMPTS = 3
+# GitHub returns at most this many runs for a filtered search, however many pages are read.
+RUN_SEARCH_CAP = 1000
 # These also fail when something they need did not succeed, which is judged on its own.
 ROLLUP_JOBS = frozenset({"docker", "ci-gate"})
 PASSING = frozenset({"success", "skipped", "neutral"})
@@ -36,6 +38,8 @@ def skip_reason(
         for other in branch_runs
     ):
         return "superseded by a newer run"
+    if len(branch_runs) >= RUN_SEARCH_CAP:
+        return "too many runs on this branch name to rule out a newer one"
 
     unacquired_test = False
     for job in jobs:
