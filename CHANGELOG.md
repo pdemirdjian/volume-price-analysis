@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.24.0](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.23.1...v2.24.0) (2026-12-26)
+
+
+### Features
+
+* **ledger:** grade picks against SPY and show excess return ([#715](https://github.com/pdemirdjian/volume-price-analysis/issues/715)) ([25517ce](https://github.com/pdemirdjian/volume-price-analysis/commit/25517ce3d90b143c67d21dd6d6f95d9f96360096))
+
+
+### Bug Fixes
+
+* **deps:** update dependency anthropic to ~=2.23.0 ([#712](https://github.com/pdemirdjian/volume-price-analysis/issues/712)) ([1a56516](https://github.com/pdemirdjian/volume-price-analysis/commit/1a5651692f72bdf77b6165f8fcc208fd9feac06b))
+* **deps:** update dependency anthropic to ~=2.24.0 ([#714](https://github.com/pdemirdjian/volume-price-analysis/issues/714)) ([b09edd7](https://github.com/pdemirdjian/volume-price-analysis/commit/b09edd76422a0127b001b656706c255ed06c186a))
+* **deps:** update dependency anthropic to ~=2.25.0 ([#717](https://github.com/pdemirdjian/volume-price-analysis/issues/717)) ([bf7a540](https://github.com/pdemirdjian/volume-price-analysis/commit/bf7a54011b40cefca738d1a215d0be8c2a63b35e))
+* **deps:** update dependency google-genai to ~=3.12.0 ([#711](https://github.com/pdemirdjian/volume-price-analysis/issues/711)) ([b58ef94](https://github.com/pdemirdjian/volume-price-analysis/commit/b58ef94b8ef3d4c0761c45c4c2cbb029d9c67369))
+* **deps:** update dependency mcp to v2.4.0 ([#713](https://github.com/pdemirdjian/volume-price-analysis/issues/713)) ([788dc45](https://github.com/pdemirdjian/volume-price-analysis/commit/788dc4544f61d47e470fca0170ce8959a256abfb))
+* **deps:** update dependency mcp to v2.4.1 ([#716](https://github.com/pdemirdjian/volume-price-analysis/issues/716)) ([395ab3e](https://github.com/pdemirdjian/volume-price-analysis/commit/395ab3efe2b42cd7e51f981b971fe6fea3be1150))
+* **deps:** update dependency yfinance to v1.9.0 ([#707](https://github.com/pdemirdjian/volume-price-analysis/issues/707)) ([c454186](https://github.com/pdemirdjian/volume-price-analysis/commit/c454186afc63c96ba69f01a8356bfc336a26f259))
+
+
+### Documentation
+
+* point issue tracker docs at Paperclip ([#709](https://github.com/pdemirdjian/volume-price-analysis/issues/709)) ([bc17801](https://github.com/pdemirdjian/volume-price-analysis/commit/bc178013518a3e2a20dd372b9c3f9e99d9d877db))
+
 ## [2.23.1](https://github.com/pdemirdjian/volume-price-analysis/compare/v2.23.0...v2.23.1) (2026-12-20)
 
 
