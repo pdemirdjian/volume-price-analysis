@@ -502,7 +502,15 @@ class TestBenchmark:
 
         assert "excess_return" not in grades[5]
         assert grades[10].get("excess_return") is None
-        assert "Ledger benchmark SPY lacks a bar" in caplog.text
+        assert "Ledger benchmark SPY lacks a usable bar" in caplog.text
+
+    @pytest.mark.parametrize("bad_close", [0.0, -1.0])
+    def test_non_positive_spy_exit_close_leaves_the_fields_off(self, bad_close):
+        source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": _spy_frame(i9=bad_close)})
+
+        grade = _by_horizon(grade_ledger([_pick_row()], source, as_of=AS_OF))[5]
+
+        assert "benchmark_return" not in grade and "excess_return" not in grade
 
     def test_no_spy_fetch_when_a_due_horizon_yields_no_grade(self):
         # A holiday: weekdays say 5d is due, but the history is one bar short.

@@ -208,7 +208,7 @@ def _benchmark_return(
         start, end = float(closes[entry_date]), float(closes[exit_date])
     except KeyError:
         return None
-    if not (math.isfinite(start) and math.isfinite(end)) or start <= 0:
+    if not (math.isfinite(start) and math.isfinite(end)) or start <= 0 or end <= 0:
         return None
     return end / start - 1
 
@@ -274,7 +274,7 @@ def grade_pick(
         raw = _benchmark_return(benchmark, dates.iloc[entry], dates.iloc[entry + horizon])
         if benchmark is not None and raw is None:
             logger.warning(
-                "Ledger benchmark %s lacks a bar on %s or %s; %s graded without it",
+                "Ledger benchmark %s lacks a usable bar on %s or %s; %s graded without it",
                 BENCHMARK_SYMBOL,
                 dates.iloc[entry],
                 dates.iloc[entry + horizon],
