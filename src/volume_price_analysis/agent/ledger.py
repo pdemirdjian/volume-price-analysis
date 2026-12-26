@@ -288,8 +288,9 @@ def grade_ledger(
     One fetch per symbol with a due horizon, plus one for the SPY benchmark per
     run (none when nothing is due), which due SPY picks share. A symbol whose fetch
     or grading fails is logged and skipped; it is retried on the next run. A failed benchmark fetch
-    is logged and the grades are written without the benchmark fields. Pick rows
-    with no usable recorded ``price`` are never graded and cost no fetch.
+    is logged and the grades are written without the benchmark fields, except SPY
+    picks, which wait for the next run. Pick rows with no usable recorded
+    ``price`` are never graded and cost no fetch.
     """
     done = {_key(row) for row in rows if row.get("kind") == "grade"}
     due: dict[str, list[tuple[Mapping[str, Any], list[int]]]] = {}
@@ -334,10 +335,12 @@ def grade_ledger(
         start = min(date.fromisoformat(row["briefing_date"]) for row, _ in picks)
         start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
         try:
-            if symbol == BENCHMARK_SYMBOL and benchmark is not None:
+            if symbol != BENCHMARK_SYMBOL:
+                data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
+            elif benchmark is not None:
                 data = benchmark  # starts early enough for every pick
             else:
-                data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
+                return []  # the shared fetch already failed; graded next run
             return [
                 grade
                 for row, horizons in picks

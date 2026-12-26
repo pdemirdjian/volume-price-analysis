@@ -483,6 +483,16 @@ class TestBenchmark:
         assert all("benchmark_return" not in g and "excess_return" not in g for g in grades)
         assert "Ledger benchmark fetch failed for SPY" in caplog.text
 
+    def test_spy_pick_waits_for_the_next_run_when_the_spy_fetch_fails(self):
+        source = InMemoryDataSource(
+            frames={"AAPL": _frame()}, errors={"SPY": ValueError("No data found")}
+        )
+
+        grades = grade_ledger([_pick_row(), _pick_row(symbol="SPY")], source, as_of=AS_OF)
+
+        assert {g["symbol"] for g in grades} == {"AAPL"}
+        assert source.fetch_calls.count("SPY") == 1
+
     def test_missing_spy_bars_leave_the_fields_off_rather_than_zero(self):
         spy = _frame().iloc[:EXIT_5].reset_index(drop=True)  # no exit bar for 5d
         source = InMemoryDataSource(frames={"AAPL": _frame(), "SPY": spy})
