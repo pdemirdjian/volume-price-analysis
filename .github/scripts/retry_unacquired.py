@@ -19,6 +19,12 @@ def _head_repo_id(run: dict[str, Any]) -> int | None:
     return (run.get("head_repository") or {}).get("id")
 
 
+def latest_results(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each job's newest result: a partial re-run may not list every job in the new attempt."""
+    by_attempt = sorted(jobs, key=lambda job: job["run_attempt"])
+    return list({job["name"]: job for job in by_attempt}.values())
+
+
 def skip_reason(
     run: dict[str, Any],
     jobs: list[dict[str, Any]],
@@ -70,14 +76,18 @@ def main() -> None:
         print(f"Not re-running {run_id}: it has already been re-run")
         return
 
-    jobs = gh_api(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+    all_jobs = gh_api(f"{base}/actions/runs/{run_id}/jobs?filter=all&per_page=100")["jobs"]
+    jobs = latest_results(all_jobs)
     annotations = {
         job["id"]: [a["message"] for a in gh_api(f"{base}/check-runs/{job['id']}/annotations")]
         for job in jobs
         if job["conclusion"] == "cancelled"
     }
-    # -f sends the branch name as a literal, URL-encoded query value; newest runs come first.
-    branch_runs = gh_api(
+    # -f sends the branch name as a literal, URL-encoded query value. Every page is read because
+    # forks with the same branch name can push this repository's newer run off the first one.
+    pages = gh_api(
+        "--paginate",
+        "--slurp",
         "-X",
         "GET",
         f"{base}/actions/workflows/{run['workflow_id']}/runs",
@@ -86,8 +96,11 @@ def main() -> None:
         "-f",
         f"event={run['event']}",
         "-f",
+        f"created=>={run['created_at']}",
+        "-f",
         "per_page=100",
-    )["workflow_runs"]
+    )
+    branch_runs = [other for page in pages for other in page["workflow_runs"]]
 
     reason = skip_reason(run, jobs, annotations, branch_runs)
     if reason:

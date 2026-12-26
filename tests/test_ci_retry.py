@@ -25,6 +25,7 @@ def _run(**overrides):
         "event": "pull_request",
         "head_branch": "renovate/mcp-2.x-lockfile",
         "head_repository": {"id": 1},
+        "created_at": "2026-12-26T03:52:54Z",
         **overrides,
     }
 
@@ -42,7 +43,7 @@ def _jobs(**conclusions):
         "ci-gate": "failure",
     }
     return [
-        {"id": number, "name": name, "conclusion": conclusion}
+        {"id": number, "name": name, "conclusion": conclusion, "run_attempt": 1}
         for number, (name, conclusion) in enumerate((defaults | conclusions).items())
     ]
 
@@ -113,7 +114,7 @@ def test_newer_run_from_another_repository_does_not_supersede(head_repository):
     assert _reason(branch_runs=[other, _run()]) is None
 
 
-def _fake_api(monkeypatch, run, jobs):
+def _fake_api(monkeypatch, run, jobs, run_pages=None):
     calls = []
 
     def gh_api(*args):
@@ -124,7 +125,7 @@ def _fake_api(monkeypatch, run, jobs):
         if "/jobs?" in path:
             return {"jobs": jobs}
         if "/workflows/" in path:
-            return {"workflow_runs": [run]}
+            return [{"workflow_runs": page} for page in run_pages or [[run]]]
         return run
 
     monkeypatch.setattr(retry, "gh_api", gh_api)
@@ -156,6 +157,46 @@ def test_main_does_not_rerun(monkeypatch, run, jobs):
     calls = _fake_api(monkeypatch, run, jobs)
     retry.main()
     assert _reruns(calls) == []
+
+
+def _partial_rerun_jobs(windows_attempt_two=None):
+    """Attempt 1 lost macOS and failed Windows; attempt 2 re-ran macOS only and lost it again."""
+    first = _jobs(**{"test (windows-latest)": "failure"})
+    names = ["test (macos-latest)", "docker", "ci-gate"]
+    if windows_attempt_two:
+        names.append("test (windows-latest)")
+    second = [
+        {**job, "id": job["id"] + 100, "run_attempt": 2} for job in first if job["name"] in names
+    ]
+    for job in second:
+        if job["name"] == "test (windows-latest)":
+            job["conclusion"] = windows_attempt_two
+    return second + first
+
+
+def test_failure_missing_from_the_latest_attempt_still_blocks(monkeypatch):
+    calls = _fake_api(monkeypatch, _run(run_attempt=2), _partial_rerun_jobs())
+    monkeypatch.setenv("RUN_ATTEMPT", "2")
+    retry.main()
+    assert _reruns(calls) == []
+    assert ("repos/owner/repo/actions/runs/99/jobs?filter=all&per_page=100",) in calls
+
+
+def test_newer_success_replaces_an_earlier_failure(monkeypatch):
+    calls = _fake_api(monkeypatch, _run(run_attempt=2), _partial_rerun_jobs("success"))
+    monkeypatch.setenv("RUN_ATTEMPT", "2")
+    retry.main()
+    assert len(_reruns(calls)) == 1
+
+
+def test_newer_run_on_a_later_page_supersedes(monkeypatch):
+    run = _run()
+    forks = [_run(run_number=12, head_repository={"id": 2})] * 100
+    calls = _fake_api(monkeypatch, run, _jobs(), [forks, [_run(run_number=11), run]])
+    retry.main()
+    assert _reruns(calls) == []
+    listing = next(args for args in calls if any("/workflows/" in arg for arg in args))
+    assert {"--paginate", "--slurp", f"created=>={run['created_at']}"} <= set(listing)
 
 
 def test_script_parses_on_the_runner_system_python():
