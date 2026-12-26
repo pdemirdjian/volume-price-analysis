@@ -43,11 +43,11 @@ Use skills `indicator-validator` and `scan-reviewer` when modifying indicators o
 
 ### Issue tracker
 
-Issues are tracked in Linear (team `pdemirdjian`, issue keys `PDE-*`), accessed via the Linear MCP tools. See `docs/agents/issue-tracker.md`.
+Issues are tracked in Paperclip (project `volume-price-analysis`), accessed via the Paperclip tools. Linear team `PDE` is retired (history kept there); imported issues carry a link back to their Linear original. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-The five canonical state labels exist verbatim in Linear; categories map `bug`→`Bug`, `enhancement`→`Feature`. See `docs/agents/triage-labels.md`.
+The five canonical state labels are used verbatim as Paperclip labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`); categories map `bug`→`bug`, `enhancement`→`feature`. Labels are shared by every Paperclip project; create one only if the company doesn't have it. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
