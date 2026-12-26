@@ -158,7 +158,9 @@ after it.
 `benchmark_return` and `excess_return` are append-only additions (`schema` stays 1).
 `grade_ledger` fetches SPY once per run, only when a grade is due; if that fetch fails
 or SPY lacks either bar, the grade row is still written without the two fields (never
-zeros). Older grade rows without them are left out of excess aggregates, not counted as zero.
+zeros). A due SPY pick shares that one fetch, so if it fails the SPY pick is graded on a
+later run instead. Older grade rows without them are left out of excess aggregates, not
+counted as zero.
 
 `grade_ledger` computes the grade rows now due through the `DataSource` and
 writes nothing; `append_rows` is the only writer and is idempotent. The briefing
