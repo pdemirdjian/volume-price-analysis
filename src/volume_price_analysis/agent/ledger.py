@@ -286,8 +286,8 @@ def grade_ledger(
     """The grade rows now due for a ledger's pick rows. Writes nothing.
 
     One fetch per symbol with a due horizon, plus one for the SPY benchmark per
-    run (none when nothing is due). A symbol whose fetch or grading fails is
-    logged and skipped; it is retried on the next run. A failed benchmark fetch
+    run (none when nothing is due), which due SPY picks share. A symbol whose fetch
+    or grading fails is logged and skipped; it is retried on the next run. A failed benchmark fetch
     is logged and the grades are written without the benchmark fields. Pick rows
     with no usable recorded ``price`` are never graded and cost no fetch.
     """
@@ -334,7 +334,10 @@ def grade_ledger(
         start = min(date.fromisoformat(row["briefing_date"]) for row, _ in picks)
         start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
         try:
-            data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
+            if symbol == BENCHMARK_SYMBOL and benchmark is not None:
+                data = benchmark  # starts early enough for every pick
+            else:
+                data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
             return [
                 grade
                 for row, horizons in picks

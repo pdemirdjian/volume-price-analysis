@@ -457,11 +457,17 @@ class TestBenchmark:
 
     def test_spy_is_fetched_once_for_many_picks(self):
         source = InMemoryDataSource(frames={"AAPL": _frame(), "MSFT": _frame(), "SPY": _frame()})
-        rows = [_pick_row(), _pick_row(symbol="MSFT"), _pick_row(briefing_date="2026-08-11")]
+        # The SPY pick is later than the others, so its own fetch would miss the cache.
+        rows = [
+            _pick_row(),
+            _pick_row(symbol="MSFT"),
+            _pick_row(symbol="SPY", briefing_date="2026-08-11"),
+        ]
 
-        grade_ledger(rows, source, as_of=AS_OF)
+        grades = grade_ledger(rows, source, as_of=AS_OF)
 
         assert source.fetch_calls.count("SPY") == 1
+        assert [g["excess_return"] for g in grades if g["symbol"] == "SPY"] == [0.0, 0.0, 0.0]
 
     def test_spy_fetch_failure_still_grades_without_benchmark_fields(self, caplog):
         source = InMemoryDataSource(
