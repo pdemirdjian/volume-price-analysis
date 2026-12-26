@@ -33,7 +33,9 @@ def _ledger_rows() -> list[dict]:
             "holding_period": 14,
         }
 
-    def grade(symbol, horizon, signed_return):
+    def grade(symbol, horizon, signed_return, excess_return=None):
+        # TSLA's grades are pre-benchmark rows: no excess, left out of the xs mean.
+        extra = {} if excess_return is None else {"excess_return": excess_return}
         return {
             "schema": 1,
             "kind": "grade",
@@ -41,14 +43,15 @@ def _ledger_rows() -> list[dict]:
             "symbol": symbol,
             "horizon": horizon,
             "signed_return": signed_return,
+            **extra,
         }
 
     return [
         pick("AAPL", "HIGH", False),
         pick("TSLA", "MEDIUM", True),
-        grade("AAPL", 5, 0.021),
-        grade("AAPL", 10, 0.034),
-        grade("AAPL", 14, 0.05),
+        grade("AAPL", 5, 0.021, 0.011),
+        grade("AAPL", 10, 0.034, 0.004),
+        grade("AAPL", 14, 0.05, 0.02),
         grade("TSLA", 5, -0.012),
         grade("TSLA", 10, 0.008),
     ]
@@ -226,7 +229,7 @@ class TestRenderScorecard:
         body = render(golden_inputs())
         assert body.index("## Pick Summary") < body.index("## Scorecard")
         assert body.index("## Scorecard") < body.index("## Executive Summary")
-        assert "| HIGH | 100% / +2.10% (n=1) | 100% / +3.40% (n=1) | 100% / +5.00% (n=1) |" in body
+        assert "| HIGH | 100% / +2.10% (xs +1.10%, n=1) | 100% / +3.40% (xs +0.40%, n=1) |" in body
 
     @pytest.mark.parametrize("rows", [[], _ledger_rows()[:2]], ids=["empty", "ungraded"])
     def test_absent_without_graded_rows(self, rows):

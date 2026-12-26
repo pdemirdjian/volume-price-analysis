@@ -147,7 +147,8 @@ def _scorecard(inputs: BriefingInputs) -> str:
     return (
         "## Scorecard\n\n"
         f"Past picks from the trailing {SCORECARD_WINDOW_DAYS} days, by trading-day horizon: "
-        "hit rate / mean direction-signed return (n = graded picks).\n\n"
+        "hit rate / mean direction-signed return (xs = mean excess vs SPY; "
+        "n = graded picks with excess, else all graded).\n\n"
         f"{table}\n\n"
     )
 
