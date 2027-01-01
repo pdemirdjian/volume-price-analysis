@@ -18,7 +18,7 @@ import pandas as pd
 import yfinance as yf
 
 from .option_market import OptionChain, select_expiry
-from .sessions import session_state
+from .sessions import MARKET_TZ, session_state
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,14 @@ VALID_PERIODS = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd"
 # Date format: YYYY-MM-DD
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# Yahoo `.info` fields that can carry the next earnings date. `earningsTimestamp`
+# is often the last report, so `earningsTimestampStart` is read alongside it.
+_EARNINGS_FIELDS = ("earningsTimestampStart", "earningsDate", "earningsTimestamp")
+
+
+class EarningsDateUnknownError(Exception):
+    """The next earnings date could not be determined (not the same as none scheduled)."""
+
 
 def validate_symbol_format(symbol: str) -> bool:
     """
@@ -48,6 +56,21 @@ def validate_symbol_format(symbol: str) -> bool:
     if not symbol or not isinstance(symbol, str):
         return False
     return bool(SYMBOL_PATTERN.match(symbol))
+
+
+def _parse_earnings_value(raw: object) -> datetime.datetime | None:
+    """One earnings field as a market-time datetime, or None when unparseable."""
+    if isinstance(raw, list):
+        raw = raw[0] if raw else None
+    try:
+        if isinstance(raw, (int, float)):
+            return datetime.datetime.fromtimestamp(raw, tz=MARKET_TZ)
+        if isinstance(raw, datetime.datetime):
+            aware = raw if raw.tzinfo else raw.replace(tzinfo=datetime.UTC)
+            return aware.astimezone(MARKET_TZ)
+    except OverflowError, OSError, ValueError:
+        return None
+    return None
 
 
 @runtime_checkable
@@ -77,12 +100,14 @@ class DataSource(Protocol):
       are independent copies so callers can safely mutate them.
 
     :meth:`earnings_date` returns a timezone-aware ``datetime`` for the next
-    known earnings event, or ``None`` when the provider has no usable date.
-    Unlike ``fetch``, it reports "unknown" rather than raising.
+    earnings event (today or later by market day), or ``None`` when the lookup
+    worked and nothing is scheduled (normal for ETFs). When the date cannot be
+    determined it raises :class:`EarningsDateUnknownError`, so a provider failure
+    never reads as "no earnings".
 
     :meth:`fetch_option_chain` returns the :class:`OptionChain` for the listed
     expiry closest to ``target_dte`` days after ``today`` (within ``MIN_DTE``..
-    ``MAX_DTE``), or ``None`` when no expiry qualifies or the fetch fails. Like ``earnings_date`` it
+    ``MAX_DTE``), or ``None`` when no expiry qualifies or the fetch fails. It
     reports "unavailable" rather than raising, and it is never cached.
     """
 
@@ -99,7 +124,10 @@ class DataSource(Protocol):
         ...
 
     def earnings_date(self, symbol: str) -> datetime.datetime | None:
-        """Return the next known earnings datetime (tz-aware), or None if unknown."""
+        """Return the next earnings datetime, or None if nothing is scheduled.
+
+        Raises :class:`EarningsDateUnknownError` when the date cannot be determined.
+        """
         ...
 
     def fetch_option_chain(
@@ -286,33 +314,44 @@ class YFinanceDataSource:
         return data
 
     def earnings_date(self, symbol: str) -> datetime.datetime | None:
-        """
-        Return the next known earnings datetime for ``symbol``, or None.
+        """Return the next earnings datetime for ``symbol``, or None if none is scheduled.
 
-        Yahoo reports the date as either a POSIX timestamp or a datetime, and
-        sometimes as a list (an estimated range) — the first entry is taken.
-        Naive datetimes are assumed to be UTC. Any provider failure or
-        unparseable value is reported as ``None``, never raised.
+        Takes the earliest of Yahoo's earnings fields whose market day is today
+        or later (a list is an estimated range: its first entry is taken).
+        Naive datetimes are assumed to be UTC.
+
+        Raises:
+            EarningsDateUnknownError: The lookup failed, the payload is unusable, or
+                it holds only past or unparseable dates.
         """
         try:
             info = yf.Ticker(symbol).info
-            raw = info.get("earningsDate") or info.get("earningsTimestamp")
-            if raw is None:
-                return None
+            values = [info[f] for f in _EARNINGS_FIELDS if info.get(f) is not None]
+            # Heuristic: `marketState` marks a payload the quote endpoint answered, which
+            # is where live checks saw the earnings fields. yfinance swallows HTTP errors,
+            # so without it a failed lookup could look like "nothing scheduled".
+            quoted = "marketState" in info
+        except Exception as e:
+            raise EarningsDateUnknownError(f"Earnings lookup failed for {symbol}") from e
 
-            # yfinance may return a list (range) or a single value
-            if isinstance(raw, list):
-                raw = raw[0]
-
-            # Normalise to an aware datetime
-            if isinstance(raw, (int, float)):
-                return datetime.datetime.fromtimestamp(raw, tz=datetime.UTC)
-            if isinstance(raw, datetime.datetime):
-                return raw if raw.tzinfo else raw.replace(tzinfo=datetime.UTC)
-            return None
-        except Exception:
-            logger.debug("Earnings lookup failed for %s", symbol, exc_info=True)
-            return None
+        now = (
+            self._wall_clock()
+            if self._wall_clock is not None
+            else datetime.datetime.now(datetime.UTC)
+        )
+        today = now.astimezone(MARKET_TZ).date()
+        upcoming = [
+            when
+            for raw in values
+            if (when := _parse_earnings_value(raw)) is not None and when.date() >= today
+        ]
+        if upcoming:
+            return min(upcoming)
+        if values:
+            raise EarningsDateUnknownError(f"Only past or unparseable earnings dates for {symbol}")
+        if not quoted:
+            raise EarningsDateUnknownError(f"Unusable quote payload for {symbol}")
+        return None
 
     def fetch_option_chain(
         self, symbol: str, *, target_dte: int, today: datetime.date
@@ -355,7 +394,9 @@ class InMemoryDataSource:
 
     Args:
         frames: symbol -> OHLCV DataFrame honouring the ``DataSource`` contract.
-        earnings: symbol -> earnings datetime (tz-aware by convention).
+        earnings: symbol -> next earnings datetime (tz-aware by convention), or
+            an exception (normally ``EarningsDateUnknownError``) for ``earnings_date``
+            to raise. Unconfigured symbols have nothing scheduled.
         errors: symbol -> exception raised by ``fetch`` instead of returning
             data, for exercising failure paths.
         option_chains: symbol -> the chain ``fetch_option_chain`` returns
@@ -365,12 +406,12 @@ class InMemoryDataSource:
     def __init__(
         self,
         frames: dict[str, pd.DataFrame] | None = None,
-        earnings: dict[str, datetime.datetime | None] | None = None,
+        earnings: dict[str, datetime.datetime | Exception | None] | None = None,
         errors: dict[str, Exception] | None = None,
         option_chains: dict[str, OptionChain | None] | None = None,
     ) -> None:
         self.frames: dict[str, pd.DataFrame] = dict(frames or {})
-        self.earnings: dict[str, datetime.datetime | None] = dict(earnings or {})
+        self.earnings: dict[str, datetime.datetime | Exception | None] = dict(earnings or {})
         self.errors: dict[str, Exception] = dict(errors or {})
         self.option_chains: dict[str, OptionChain | None] = dict(option_chains or {})
         self.fetch_calls: list[str] = []
@@ -399,9 +440,15 @@ class InMemoryDataSource:
         return self.frames[symbol].copy()
 
     def earnings_date(self, symbol: str) -> datetime.datetime | None:
-        """Return the configured earnings datetime, or None when unconfigured."""
+        """Return the configured earnings datetime, or None when unconfigured.
+
+        A symbol configured with an exception raises it instead.
+        """
         self.earnings_calls.append(symbol)
-        return self.earnings.get(symbol)
+        configured = self.earnings.get(symbol)
+        if isinstance(configured, Exception):
+            raise configured
+        return configured
 
     def fetch_option_chain(
         self, symbol: str, *, target_dte: int, today: datetime.date

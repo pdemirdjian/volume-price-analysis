@@ -8,7 +8,7 @@ orchestrator gathers a :class:`BriefingInputs` and makes one call;
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -29,7 +29,8 @@ class BriefingInputs:
     ``ledger_rows`` are the ledger's pick and grade rows; the scorecard section
     is rendered from them and is absent while none of them is graded.
     ``ai_note`` is appended to the stats footer; the run sets it only when the
-    fallback provider wrote ``model_text`` (PDE-338).
+    fallback provider wrote ``model_text`` (PDE-338). ``unknown_earnings``
+    names the symbols whose earnings date could not be determined.
     """
 
     scan_results: Mapping[str, Any]
@@ -40,6 +41,7 @@ class BriefingInputs:
     model_text: str | None
     ledger_rows: Sequence[Mapping[str, Any]] = ()
     ai_note: str | None = None
+    unknown_earnings: Collection[str] = ()
 
 
 def render(inputs: BriefingInputs) -> str:
@@ -121,7 +123,12 @@ def _fallback_body(inputs: BriefingInputs) -> str:
 
 
 def _picks(inputs: BriefingInputs) -> list[Pick]:
-    return build_picks(inputs.scan_results, inputs.deep_analyses, regime=inputs.regime)
+    return build_picks(
+        inputs.scan_results,
+        inputs.deep_analyses,
+        regime=inputs.regime,
+        unknown_earnings=inputs.unknown_earnings,
+    )
 
 
 def _regime_header(inputs: BriefingInputs, picks: list[Pick]) -> str:

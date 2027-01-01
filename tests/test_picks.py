@@ -380,3 +380,16 @@ class TestSectorConflict:
         flipped = [{"symbol": "NVDA", "composite_signal": {"score": 3.0}}]
         (deep_pick,) = build_picks(self._scan(tech), flipped)
         assert deep_pick.sector_conflict is None
+
+
+def test_unknown_earnings_flags_the_pick_without_changing_conviction():
+    candidate = {"symbol": "TJX", "composite_score": 5.0, "adx": 35, "hv_percentile": 20}
+    scan = _scan(high=[candidate], bull=[candidate])
+
+    (pick,) = build_picks(scan, unknown_earnings={"TJX"})
+    (known,) = build_picks(scan)
+
+    assert (pick.conviction, pick.earnings_unknown, pick.earnings_warning) == ("HIGH", True, None)
+    assert (known.conviction, known.earnings_unknown) == ("HIGH", False)
+    assert "| HIGH | +5.00 | — | earnings unknown |" in render_picks_table([pick])
+    assert "earnings unknown" not in render_picks_table([known])

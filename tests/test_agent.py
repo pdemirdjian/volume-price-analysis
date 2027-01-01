@@ -57,7 +57,11 @@ from volume_price_analysis.agent.morning_agent import (
     run_morning_briefing,
 )
 from volume_price_analysis.agent.picks import build_picks
-from volume_price_analysis.data_fetcher import InMemoryDataSource
+from volume_price_analysis.data_fetcher import (
+    EarningsDateUnknownError,
+    InMemoryDataSource,
+    YFinanceDataSource,
+)
 
 # A minimal frame standing in for fetched history. These tests mock
 # run_options_analysis, so only the fetch succeeding matters.
@@ -2525,29 +2529,49 @@ class TestCheckEarnings:
         result = _check_earnings("AAPL", NOW_UTC, self._source(naive_upcoming))
         assert result == "EARNINGS in 5 day(s) (2026-07-03)"
 
-    def test_data_source_failure_returns_none(self):
-        """A provider blowing up must not sink the briefing."""
-
-        class FailingSource(InMemoryDataSource):
-            def earnings_date(self, symbol):
-                raise RuntimeError("provider down")
-
-        assert _check_earnings("AAPL", NOW_UTC, FailingSource()) is None
+    def test_data_source_failure_propagates_to_the_batch(self):
+        with pytest.raises(EarningsDateUnknownError):
+            _check_earnings(
+                "AAPL", NOW_UTC, self._source(EarningsDateUnknownError("provider down"))
+            )
 
 
 class TestFetchEarningsWarnings:
     """Tests for the concurrent batch fetch helper."""
 
     def test_empty_symbols_returns_empty_dict(self):
-        assert _fetch_earnings_warnings([], NOW_UTC, InMemoryDataSource()) == {}
+        assert _fetch_earnings_warnings([], NOW_UTC, InMemoryDataSource()) == ({}, set())
 
     def test_returns_only_symbols_with_warnings(self):
         source = InMemoryDataSource(earnings={"NVDA": NOW_UTC + timedelta(days=5)})
 
-        result = _fetch_earnings_warnings(["AAPL", "NVDA", "MSFT"], NOW_UTC, source)
+        result, unknown = _fetch_earnings_warnings(["AAPL", "NVDA", "MSFT"], NOW_UTC, source)
 
         assert set(result) == {"NVDA"}
         assert "EARNINGS in 5 day(s)" in result["NVDA"]
+        assert unknown == set()
+
+    def test_unknown_lookups_log_one_warning_listing_every_symbol(self, caplog):
+        source = InMemoryDataSource(
+            earnings={
+                "TSLA": EarningsDateUnknownError("outage"),
+                "AAPL": RuntimeError("unexpected"),
+                "NVDA": NOW_UTC + timedelta(days=5),
+            }
+        )
+
+        result, unknown = _fetch_earnings_warnings(
+            ["TSLA", "AAPL", "NVDA", "MSFT"], NOW_UTC, source
+        )
+
+        assert set(result) == {"NVDA"}
+        assert unknown == {"AAPL", "TSLA"}
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert warnings == ["Earnings date unknown for 2 symbol(s): AAPL, TSLA"]
+
+    def test_no_unknowns_logs_no_warning(self, caplog):
+        _fetch_earnings_warnings(["AAPL"], NOW_UTC, InMemoryDataSource())
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     def test_slow_lookup_times_out_and_keeps_other_symbols(self, mocker, caplog):
         release = Event()
@@ -2572,9 +2596,11 @@ class TestFetchEarningsWarnings:
                 future = caller.submit(
                     _fetch_earnings_warnings, ["AAPL", "NVDA"], NOW_UTC, SlowSource()
                 )
-                result = future.result(timeout=2)
+                result, unknown = future.result(timeout=2)
             assert not finished.is_set(), "briefing waited for the timed-out lookup"
             assert set(result) == {"NVDA"}
+            assert unknown == {"AAPL"}
+            assert "Earnings date unknown for 1 symbol(s): AAPL" in caplog.text
             assert "Earnings lookup failed for AAPL" in caplog.text
             assert any(
                 record.exc_info and isinstance(record.exc_info[1], TimeoutError)
@@ -3150,10 +3176,10 @@ async def test_earnings_failure_warns_and_briefing_continues(mocker, caplog, cap
     assert not result.degraded
     assert "Morning briefing prose" in capsys.readouterr().out
     assert "EARNINGS" not in provider.user_content
-    records = [r for r in caplog.records if r.message == "Earnings lookup failed for AAPL"]
-    assert len(records) == 1
-    assert records[0].levelno == logging.WARNING
-    assert isinstance(records[0].exc_info[1], ValueError)
+    records = [r for r in caplog.records if r.message.startswith("Earnings")]
+    assert [(r.levelno, r.message) for r in records if r.levelno >= logging.WARNING] == [
+        (logging.WARNING, "Earnings date unknown for 1 symbol(s): AAPL")
+    ]
 
 
 @pytest.mark.asyncio
@@ -3326,6 +3352,91 @@ async def test_configured_holding_period_reaches_earnings_window(capsys, holding
         assert "EARNINGS EVENT RISK" not in provider.user_content
 
 
+_GATE_CANDIDATE = {"symbol": "BLK", "composite_score": 5.0, "adx": 35, "hv_percentile": 20}
+
+
+async def _earnings_briefing(info, *, now=datetime(2026, 12, 30, 13, tzinfo=UTC)):
+    """Run a briefing whose earnings guard reads ``info`` through the production adapter."""
+    adapter = YFinanceDataSource(wall_clock=lambda: now)
+
+    class YahooEarningsSource(InMemoryDataSource):
+        def earnings_date(self, symbol):
+            return adapter.earnings_date(symbol)
+
+    provider = _FakeProvider()
+    ticker = MagicMock()
+    if isinstance(info, Exception):
+        ticker.side_effect = info
+    else:
+        ticker.return_value.info = info
+    with patch("volume_price_analysis.data_fetcher.yf.Ticker", ticker):
+        await run_morning_briefing(
+            AgentConfig(max_deep_analysis=0),
+            dry_run=True,
+            data_source=YahooEarningsSource(),
+            now=now,
+            scan=_FakeScan(
+                _scan_result(top_bullish=[_GATE_CANDIDATE], high_conviction=[_GATE_CANDIDATE])
+            ),
+            provider=provider,
+        )
+    return provider.user_content
+
+
+def _epoch(*args) -> int:
+    return int(datetime(*args, tzinfo=UTC).timestamp())
+
+
+@pytest.mark.parametrize(
+    ("info", "days"),
+    [
+        pytest.param(
+            {
+                "marketState": "CLOSED",
+                "earningsTimestamp": _epoch(2026, 10, 14, 10),
+                "earningsTimestampStart": _epoch(2027, 1, 13, 13),
+                "isEarningsDateEstimate": True,
+            },
+            14,
+            id="estimated-next-date",
+        ),
+        pytest.param({"earningsTimestamp": _epoch(2026, 12, 30, 12)}, 0, id="today"),
+    ],
+)
+async def test_yahoo_next_date_warns_and_bars_high(capsys, info, days):
+    prompt = await _earnings_briefing(info)
+
+    body = capsys.readouterr().out
+    assert "| BLK | bullish | MEDIUM |" in body
+    assert f"EARNINGS in {days} day(s)" in body
+    assert "earnings unknown" not in body
+    assert _prompt_scan(prompt)["high_conviction_setups"] == []
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        pytest.param(
+            {"marketState": "CLOSED", "earningsTimestamp": _epoch(2026, 10, 14)}, id="only-past"
+        ),
+        pytest.param({}, id="empty"),
+        pytest.param({"trailingPegRatio": None}, id="near-empty"),
+        pytest.param(RuntimeError("outage"), id="exception"),
+        pytest.param({"marketState": "CLOSED", "earningsDate": []}, id="empty-list"),
+    ],
+)
+async def test_unknown_earnings_only_adds_a_flag(capsys, info):
+    baseline_prompt = await _earnings_briefing({"marketState": "CLOSED"})
+    baseline = capsys.readouterr().out
+
+    prompt = await _earnings_briefing(info)
+    body = capsys.readouterr().out
+
+    assert "| BLK | bullish | HIGH | +5.00 | — | earnings unknown |" in body
+    assert "| BLK | bullish | HIGH | +5.00 | — | — |" in baseline
+    assert prompt == baseline_prompt
+
+
 class TestLedger:
     """PDE-195: picks are appended to LEDGER_PATH only after a successful send."""
 
@@ -3439,6 +3550,26 @@ class TestLedger:
         (row,) = self._rows(path)
         assert row["holding_period"] == 7
         assert row["earnings_warning"] == "EARNINGS in 2 day(s) (2026-09-10)"
+
+    @pytest.mark.asyncio
+    async def test_unknown_earnings_leaves_the_row_unchanged(self, fake_smtp, tmp_path):
+        rows = {}
+        for name, earnings in {
+            "known": None,
+            "unknown": EarningsDateUnknownError("outage"),
+        }.items():
+            path = tmp_path / f"{name}.jsonl"
+            await run_morning_briefing(
+                _config(ledger_path=str(path)),
+                data_source=agent_source(earnings={"AAPL": earnings}),
+                now=self.NOW,
+                scan=_FakeScan(_scan_result(top_bullish=[self.SCAN[0]])),
+                provider=_FakeProvider(),
+            )
+            rows[name] = self._rows(path)
+
+        assert rows["unknown"] == rows["known"]
+        assert rows["unknown"][0]["earnings_warning"] is None
 
     @pytest.mark.asyncio
     async def test_unset_ledger_path_writes_nothing_and_logs_once(

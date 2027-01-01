@@ -211,7 +211,7 @@ async def run_morning_briefing(
     # Step 2b: Earnings guard — check every displayed candidate, including those
     # beyond the deep-analysis cap or whose deep analysis failed.
     analysed_symbols = [a["symbol"] for a in deep_analyses if "symbol" in a]
-    earnings_warnings = await asyncio.to_thread(
+    earnings_warnings, unknown_earnings = await asyncio.to_thread(
         _fetch_earnings_warnings,
         sorted(_candidate_symbols(scan_results, deep_analyses)),
         now,
@@ -231,7 +231,9 @@ async def run_morning_briefing(
     # conviction once; the deep analyses, the AI prompt and the rendered pick
     # table all read the label off this one list, so they cannot disagree and
     # no ordering above is load-bearing.
-    picks = build_picks(scan_results, deep_analyses, regime=regime)
+    picks = build_picks(
+        scan_results, deep_analyses, regime=regime, unknown_earnings=unknown_earnings
+    )
     conviction_by_symbol = {p.symbol: p.conviction for p in picks}
     for analysis in deep_analyses:
         sym = analysis.get("symbol")
@@ -354,6 +356,7 @@ async def run_morning_briefing(
         model_text=model_text,
         ledger_rows=[*ledger_rows, *new_grades],
         ai_note=ai_note,
+        unknown_earnings=unknown_earnings,
     )
     body = render_raw(inputs) if no_ai else render(inputs)
 
@@ -417,46 +420,57 @@ EARNINGS_TIMEOUT_SECONDS = 30
 def _check_earnings(
     symbol: str, now: datetime, source: DataSource, holding_period: int = 14
 ) -> str | None:
-    """Return a warning string if the symbol has earnings within the holding period, else None."""
-    try:
-        earnings_dt = source.earnings_date(symbol)
-        if earnings_dt is None:
-            return None
-        # Use the market day for aware timestamps; preserve naive date-only values.
-        # Include the whole briefing day and final holding day.
-        if earnings_dt.utcoffset() is not None:
-            earnings_dt = earnings_dt.astimezone(MARKET_TZ)
-        days_out = (earnings_dt.date() - now.astimezone(MARKET_TZ).date()).days
-        if 0 <= days_out <= holding_period:
-            return f"EARNINGS in {days_out} day(s) ({earnings_dt.strftime('%Y-%m-%d')})"
+    """Return a warning string if the symbol has earnings within the holding period, else None.
+
+    Lookup failures propagate: the caller reports them as unknown.
+    """
+    earnings_dt = source.earnings_date(symbol)
+    if earnings_dt is None:
         return None
-    except Exception:
-        logger.warning("Earnings lookup failed for %s", symbol, exc_info=True)
-        return None
+    # Use the market day for aware timestamps; preserve naive date-only values.
+    # Include the whole briefing day and final holding day.
+    if earnings_dt.utcoffset() is not None:
+        earnings_dt = earnings_dt.astimezone(MARKET_TZ)
+    days_out = (earnings_dt.date() - now.astimezone(MARKET_TZ).date()).days
+    if 0 <= days_out <= holding_period:
+        return f"EARNINGS in {days_out} day(s) ({earnings_dt.strftime('%Y-%m-%d')})"
+    return None
 
 
 def _fetch_earnings_warnings(
     symbols: list[str], now: datetime, source: DataSource, holding_period: int = 14
-) -> dict[str, str]:
-    """Fetch earnings dates for all symbols concurrently. Returns symbol -> warning string."""
+) -> tuple[dict[str, str], set[str]]:
+    """Fetch earnings dates for all symbols concurrently.
+
+    Returns symbol -> warning string, and the symbols whose date is unknown
+    (the lookup raised or timed out), which are logged once as one warning.
+    """
     if not symbols:
-        return {}
+        return {}, set()
     pool = ThreadPoolExecutor(max_workers=min(len(symbols), _EARNINGS_MAX_WORKERS))
     try:
         futures = {
             sym: pool.submit(_check_earnings, sym, now, source, holding_period) for sym in symbols
         }
         result: dict[str, str] = {}
+        unknown: set[str] = set()
         for sym, fut in futures.items():
             try:
                 warning = fut.result(timeout=EARNINGS_TIMEOUT_SECONDS)
-            except TimeoutError:
+            except Exception:
                 fut.cancel()
                 logger.debug("Earnings lookup failed for %s", sym, exc_info=True)
+                unknown.add(sym)
                 continue
             if warning is not None:
                 result[sym] = warning
-        return result
+        if unknown:
+            logger.warning(
+                "Earnings date unknown for %d symbol(s): %s",
+                len(unknown),
+                ", ".join(sorted(unknown)),
+            )
+        return result, unknown
     finally:
         # A context manager waits for running lookups, undoing the timeout.
         # Running threads cannot be cancelled; let the briefing continue.
