@@ -30,7 +30,7 @@ get a different answer by calling annotators in a different order.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Literal
@@ -73,6 +73,8 @@ class Pick:
     # PDE-248: the candidate's sector, and a note when the pick fights its sector's RS rank.
     sector: str | None = None
     sector_conflict: str | None = None
+    # The earnings date could not be determined. A flag only: never bars HIGH.
+    earnings_unknown: bool = False
 
 
 def _qualifies_high(candidate: dict, *, listed: bool) -> bool:
@@ -144,6 +146,7 @@ def build_picks(
     deep_analyses: Iterable[Mapping[str, Any]] = (),
     *,
     regime: dict | None = None,
+    unknown_earnings: Collection[str] = (),
 ) -> list[Pick]:
     """Collect every scan candidate once, in briefing priority order.
 
@@ -157,6 +160,9 @@ def build_picks(
     caller, so conviction is derived from a fully annotated candidate on one
     call path and no caller-side ordering is load-bearing. Annotation is
     idempotent, so passing an already-annotated ``scan_results`` is safe.
+
+    ``unknown_earnings`` names the symbols whose earnings date could not be
+    determined; their picks are flagged, with conviction unchanged.
     """
     if regime is not None:
         scan_results = annotate_regime_conflicts(scan_results, regime)
@@ -219,6 +225,7 @@ def build_picks(
                     option_market=option_market if isinstance(option_market, dict) else None,
                     sector=sector if isinstance(sector, str) else None,
                     sector_conflict=sector_note,
+                    earnings_unknown=symbol in unknown_earnings,
                 )
             )
     return picks
@@ -252,6 +259,8 @@ def _flags(pick: Pick) -> str:
         flags.append("counter-regime")
     if pick.earnings_warning:
         flags.append(pick.earnings_warning)
+    if pick.earnings_unknown:
+        flags.append("earnings unknown")
     if pick.sector_conflict:
         flags.append("counter-sector")
     market = pick.option_market or {}

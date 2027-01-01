@@ -10,6 +10,7 @@ from volume_price_analysis.data_fetcher import (
     DEFAULT_TIMEOUT,
     VALID_PERIODS,
     DataSource,
+    EarningsDateUnknownError,
     InMemoryDataSource,
     YFinanceDataSource,
     get_default_data_source,
@@ -388,6 +389,11 @@ class TestInMemoryDataSource:
     def test_earnings_date_defaults_to_none(self):
         assert InMemoryDataSource().earnings_date("AAPL") is None
 
+    def test_earnings_date_raises_configured_exception(self):
+        source = InMemoryDataSource(earnings={"AAPL": EarningsDateUnknownError("outage")})
+        with pytest.raises(EarningsDateUnknownError, match="outage"):
+            source.earnings_date("AAPL")
+
     def test_earnings_date_returns_configured_value(self):
         when = datetime(2026, 7, 3, 12, 0, tzinfo=UTC)
         assert InMemoryDataSource(earnings={"AAPL": when}).earnings_date("AAPL") == when
@@ -398,14 +404,102 @@ class TestYFinanceEarningsDate:
 
     NOW = datetime(2026, 6, 28, 12, 0, tzinfo=UTC)
 
-    def _source_with_info(self, info, mock_ticker):
+    def _source_with_info(self, info, mock_ticker, now=NOW):
         mock_ticker.return_value.info = info
-        return YFinanceDataSource()
+        return YFinanceDataSource(wall_clock=lambda: now)
+
+    def _epoch(self, **offset):
+        return int((self.NOW + timedelta(**offset)).timestamp())
+
+    @pytest.mark.parametrize("quote_type", ["ETF", "EQUITY"])
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_quoted_payload_without_earnings_fields_is_nothing_scheduled(
+        self, mock_ticker, quote_type
+    ):
+        info = {"quoteType": quote_type, "marketState": "CLOSED", "trailingPegRatio": None}
+        assert self._source_with_info(info, mock_ticker).earnings_date("SPY") is None
+
+    @pytest.mark.parametrize(
+        "info",
+        [
+            None,
+            {},
+            {"trailingPegRatio": None},
+            # quoteSummary answered but the quote endpoint (the earnings source) did not.
+            {"quoteType": "EQUITY", "symbol": "AAPL", "currentPrice": 190.0},
+        ],
+    )
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_unusable_payload_is_unknown(self, mock_ticker, info):
+        with pytest.raises(EarningsDateUnknownError):
+            self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker", side_effect=Exception("Network error"))
+    def test_provider_failure_is_unknown(self, mock_ticker):
+        with pytest.raises(EarningsDateUnknownError) as raised:
+            YFinanceDataSource().earnings_date("AAPL")
+        assert str(raised.value.__cause__) == "Network error"
 
     @patch("volume_price_analysis.data_fetcher.yf.Ticker")
-    def test_missing_earnings_date_returns_none(self, mock_ticker):
-        source = self._source_with_info({}, mock_ticker)
-        assert source.earnings_date("AAPL") is None
+    def test_estimated_next_date_beats_last_report(self, mock_ticker):
+        info = {
+            "marketState": "CLOSED",
+            "earningsTimestamp": self._epoch(days=-75),
+            "earningsTimestampStart": self._epoch(days=17),
+            "isEarningsDateEstimate": True,
+        }
+        result = self._source_with_info(info, mock_ticker).earnings_date("BLK")
+        assert result == self.NOW + timedelta(days=17)
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_earliest_upcoming_field_wins(self, mock_ticker):
+        info = {
+            "earningsTimestampStart": self._epoch(days=20),
+            "earningsDate": self._epoch(days=9),
+            "earningsTimestamp": self._epoch(days=4),
+        }
+        result = self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+        assert result == self.NOW + timedelta(days=4)
+
+    @pytest.mark.parametrize("field", ["earningsTimestamp", "earningsTimestampStart"])
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_only_past_dates_are_unknown(self, mock_ticker, field):
+        info = {"marketState": "CLOSED", field: self._epoch(days=-3)}
+        with pytest.raises(EarningsDateUnknownError):
+            self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_earlier_today_counts(self, mock_ticker):
+        info = {"earningsTimestamp": self._epoch(hours=-3)}
+        result = self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+        assert result == self.NOW - timedelta(hours=3)
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_today_is_the_market_day_not_the_utc_day(self, mock_ticker):
+        when = datetime(2026, 8, 18, 0, 30, tzinfo=UTC)  # August 17 at 20:30 ET
+        info = {"earningsTimestamp": int(when.timestamp())}
+
+        on_the_17th = datetime(2026, 8, 17, 12, tzinfo=UTC)
+        source = self._source_with_info(info, mock_ticker, now=on_the_17th)
+        assert source.earnings_date("AAPL") == when
+
+        on_the_18th = datetime(2026, 8, 18, 12, tzinfo=UTC)
+        source = self._source_with_info(info, mock_ticker, now=on_the_18th)
+        with pytest.raises(EarningsDateUnknownError):
+            source.earnings_date("AAPL")
+
+    @pytest.mark.parametrize("malformed", ["next Tuesday", 1e30, float("nan"), [None], {}])
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_malformed_field_does_not_hide_a_valid_one(self, mock_ticker, malformed):
+        info = {"earningsTimestampStart": malformed, "earningsTimestamp": self._epoch(days=2)}
+        result = self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+        assert result == self.NOW + timedelta(days=2)
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_unparseable_value_is_unknown(self, mock_ticker):
+        info = {"marketState": "CLOSED", "earningsDate": "next Tuesday"}
+        with pytest.raises(EarningsDateUnknownError):
+            self._source_with_info(info, mock_ticker).earnings_date("AAPL")
 
     @patch("volume_price_analysis.data_fetcher.yf.Ticker")
     def test_datetime_is_returned_unchanged(self, mock_ticker):
@@ -414,13 +508,12 @@ class TestYFinanceEarningsDate:
         assert source.earnings_date("AAPL") == when
 
     @patch("volume_price_analysis.data_fetcher.yf.Ticker")
-    def test_epoch_int_is_converted_to_utc(self, mock_ticker):
-        when = self.NOW + timedelta(days=5)
-        source = self._source_with_info({"earningsDate": int(when.timestamp())}, mock_ticker)
+    def test_epoch_int_is_converted_to_an_aware_datetime(self, mock_ticker):
+        source = self._source_with_info({"earningsDate": self._epoch(days=5)}, mock_ticker)
         result = source.earnings_date("AAPL")
         assert result is not None
         assert result.tzinfo is not None
-        assert int(result.timestamp()) == int(when.timestamp())
+        assert result == self.NOW + timedelta(days=5)
 
     @patch("volume_price_analysis.data_fetcher.yf.Ticker")
     def test_list_uses_first_element(self, mock_ticker):
@@ -435,21 +528,6 @@ class TestYFinanceEarningsDate:
         source = self._source_with_info({"earningsDate": naive}, mock_ticker)
         result = source.earnings_date("AAPL")
         assert result == naive.replace(tzinfo=UTC)
-
-    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
-    def test_falls_back_to_earnings_timestamp(self, mock_ticker):
-        when = self.NOW + timedelta(days=2)
-        source = self._source_with_info({"earningsTimestamp": int(when.timestamp())}, mock_ticker)
-        assert source.earnings_date("AAPL") is not None
-
-    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
-    def test_unparseable_value_returns_none(self, mock_ticker):
-        source = self._source_with_info({"earningsDate": "next Tuesday"}, mock_ticker)
-        assert source.earnings_date("AAPL") is None
-
-    @patch("volume_price_analysis.data_fetcher.yf.Ticker", side_effect=Exception("Network error"))
-    def test_provider_failure_returns_none(self, mock_ticker):
-        assert YFinanceDataSource().earnings_date("AAPL") is None
 
 
 @pytest.mark.integration

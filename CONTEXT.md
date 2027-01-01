@@ -91,11 +91,14 @@ counter-regime rows in the pick table, so the header and the table agree.
 A candidate rendered as a row of the briefing's pick table: the frozen
 `agent/picks.Pick` dataclass (`symbol`, `direction`, `conviction`, `score`,
 `price`, `regime_conflict`, `earnings_warning`, `stop`, `target`, `option_market`,
-`sector`, `sector_conflict`). `build_picks` collects every
+`sector`, `sector_conflict`, `earnings_unknown`). `build_picks` collects every
 scan candidate once in briefing priority order; `render_picks_table` renders them
 under the fixed `PICK_TABLE_HEADER` column order, which audits parse. An illiquid
-option market adds an `illiquid options` flag; `render_options_footnote` lists each
-deep-analysed pick's option market under the table.
+option market adds an `illiquid options` flag, and an earnings date that could
+not be determined adds an `earnings unknown` flag (`earnings_unknown`, advisory:
+conviction is unchanged and the ledger does not record it);
+`render_options_footnote` lists each deep-analysed pick's option market under
+the table.
 
 ## option market
 
@@ -136,6 +139,9 @@ after a successful send (never on `--dry-run` or `--no-ai`), once per
 | `regime` | string | the run's regime verdict |
 | `regime_conflict` | bool | the pick is counter-regime |
 | `earnings_warning` | string or null | the pick's earnings note |
+
+Pick rows written before the estimated-date fix (PET-254) may lack an `earnings_warning` they
+should have carried.
 
 A **grade row** (`kind: "grade"`) is one pick row's outcome at one horizon,
 appended once per (`briefing_date`, `symbol`, `horizon`) when that horizon has
