@@ -3422,6 +3422,7 @@ async def test_yahoo_next_date_warns_and_bars_high(capsys, info, days):
         pytest.param({}, id="empty"),
         pytest.param({"trailingPegRatio": None}, id="near-empty"),
         pytest.param(RuntimeError("outage"), id="exception"),
+        pytest.param({"marketState": "CLOSED", "earningsDate": []}, id="empty-list"),
     ],
 )
 async def test_unknown_earnings_only_adds_a_flag(capsys, info):

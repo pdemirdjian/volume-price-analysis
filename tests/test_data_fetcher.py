@@ -425,7 +425,7 @@ class TestYFinanceEarningsDate:
             None,
             {},
             {"trailingPegRatio": None},
-            # quoteSummary answered but the quote endpoint (the earnings source) did not.
+            # Looks like quoteSummary answered alone: no `marketState`.
             {"quoteType": "EQUITY", "symbol": "AAPL", "currentPrice": 190.0},
         ],
     )
@@ -488,7 +488,28 @@ class TestYFinanceEarningsDate:
         with pytest.raises(EarningsDateUnknownError):
             source.earnings_date("AAPL")
 
-    @pytest.mark.parametrize("malformed", ["next Tuesday", 1e30, float("nan"), [None], {}])
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_supplied_empty_list_is_unknown(self, mock_ticker):
+        info = {"marketState": "CLOSED", "earningsDate": []}
+        with pytest.raises(EarningsDateUnknownError):
+            self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_empty_list_does_not_hide_a_future_start(self, mock_ticker):
+        info = {
+            "marketState": "CLOSED",
+            "earningsDate": [],
+            "earningsTimestampStart": self._epoch(days=2),
+        }
+        result = self._source_with_info(info, mock_ticker).earnings_date("AAPL")
+        assert result == self.NOW + timedelta(days=2)
+
+    @patch("volume_price_analysis.data_fetcher.yf.Ticker")
+    def test_none_fields_are_not_supplied(self, mock_ticker):
+        info = {"marketState": "CLOSED", "earningsDate": None, "earningsTimestamp": None}
+        assert self._source_with_info(info, mock_ticker).earnings_date("AAPL") is None
+
+    @pytest.mark.parametrize("malformed", ["next Tuesday", 1e30, float("nan"), [None], [], {}])
     @patch("volume_price_analysis.data_fetcher.yf.Ticker")
     def test_malformed_field_does_not_hide_a_valid_one(self, mock_ticker, malformed):
         info = {"earningsTimestampStart": malformed, "earningsTimestamp": self._epoch(days=2)}

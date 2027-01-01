@@ -326,10 +326,10 @@ class YFinanceDataSource:
         """
         try:
             info = yf.Ticker(symbol).info
-            values = [info[f] for f in _EARNINGS_FIELDS if info.get(f) not in (None, [])]
-            # Only the quote endpoint supplies the earnings fields and `marketState`.
-            # yfinance swallows its HTTP errors, so without this a failed lookup
-            # would look like "nothing scheduled".
+            values = [info[f] for f in _EARNINGS_FIELDS if info.get(f) is not None]
+            # Heuristic: `marketState` marks a payload the quote endpoint answered, which
+            # is where live checks saw the earnings fields. yfinance swallows HTTP errors,
+            # so without it a failed lookup could look like "nothing scheduled".
             quoted = "marketState" in info
         except Exception as e:
             raise EarningsDateUnknownError(f"Earnings lookup failed for {symbol}") from e
