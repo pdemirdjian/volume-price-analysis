@@ -197,7 +197,9 @@ appends one row per universe symbol right after the scan succeeds, on normal and
 `--no-ai` runs whether or not the email later sends, never on `--dry-run`. An
 archive failure is logged and does not affect the briefing. Rows are idempotent on
 (`briefing_date`, `symbol`, `status`) and existing lines are never rewritten, so a
-symbol that errored and then scored on a re-run has both rows.
+symbol that errored and then scored on a re-run has both rows. Overlapping writers
+are serialized by a lock on the file; one that cannot get it within 10 seconds
+gives up as an archive failure.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -222,7 +224,8 @@ A `skipped` or `error` row carries only those four fields (no error text). A
 
 `python -m volume_price_analysis.agent.ledger report --calibration` reads it (no
 `LEDGER_PATH` needed), grades the `scored` rows with the ledger's `grade_pick` at
-5 and 10 sessions with one fetch per symbol, and prints hit rate, mean
+5 and 10 sessions (a horizon not yet elapsed on the NYSE calendar costs no fetch)
+with one fetch per symbol, and prints hit rate, mean
 `signed_return` and `n` per decile of the signed score (1 most bearish, 10 most
 bullish). Deciles are cut once over every row with at least one grade; equal
 scores share a decile, so some may be empty. It writes nothing.

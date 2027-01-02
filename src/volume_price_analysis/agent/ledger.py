@@ -456,6 +456,21 @@ def _report(rows: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _report_calibration(data_source: DataSource | None, today: date | None) -> int:
+    """``report --calibration``: reads only the archive path, no briefing settings."""
+    archive_path = AgentConfig.scan_archive_path_from_env()
+    if not archive_path:
+        print("SCAN_ARCHIVE_PATH is not set", file=sys.stderr)
+        return 2
+    # Imported here: scan_archive grades with this module's grade_pick.
+    from .scan_archive import calibration_report
+
+    source = data_source if data_source is not None else get_default_data_source()
+    as_of = today or datetime.now(ZoneInfo("America/New_York")).date()
+    print(calibration_report(Path(archive_path), source, as_of=as_of))
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -477,21 +492,10 @@ def main(
     )
     args = parser.parse_args(argv)
 
-    config = AgentConfig.from_env()
-    if today is None:
-        today = datetime.now(ZoneInfo("America/New_York")).date()
-    source = data_source if data_source is not None else get_default_data_source()
     if args.command == "report" and args.calibration:
-        if not config.scan_archive_path:
-            print("SCAN_ARCHIVE_PATH is not set", file=sys.stderr)
-            return 2
-        # Imported here: scan_archive grades with this module's grade_pick.
-        from .scan_archive import calibration_report
+        return _report_calibration(data_source, today)
 
-        print(calibration_report(Path(config.scan_archive_path), source, as_of=today))
-        return 0
-
-    ledger_path = config.ledger_path
+    ledger_path = AgentConfig.from_env().ledger_path
     if not ledger_path:
         print("LEDGER_PATH is not set", file=sys.stderr)
         return 2
@@ -500,6 +504,9 @@ def main(
     if args.command == "report":
         print(_report(rows))
         return 0
+    if today is None:
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+    source = data_source if data_source is not None else get_default_data_source()
     new_grades = grade_ledger(rows, source, as_of=today)
     for row in new_grades:
         print(json.dumps(row))

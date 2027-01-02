@@ -6,11 +6,67 @@ import json
 import logging
 import math
 import os
+import sys
+import time
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# A writer holds the lock for well under a second; longer means it is stuck.
+LOCK_TIMEOUT_SECONDS = 10.0
+_LOCK_RETRY_SECONDS = 0.05
+
+if sys.platform == "win32":
+    import msvcrt
+
+    # Windows locks block other handles' I/O on the range, so lock a byte no row reaches.
+    _LOCK_OFFSET = 0x7FFF0000
+
+    def _try_lock(fd: int) -> None:
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def exclusive_writer(path: Path) -> Iterator[None]:
+    """Hold the file's writer lock across processes, creating the file if needed.
+
+    Raises ``TimeoutError`` rather than waiting on a stuck writer.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                _try_lock(fd)
+                break
+            except BlockingIOError, PermissionError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"{path} is locked by another writer") from None
+                time.sleep(_LOCK_RETRY_SECONDS)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
 
 
 def finite(value: float | None) -> float | None:

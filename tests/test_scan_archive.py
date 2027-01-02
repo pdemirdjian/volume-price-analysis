@@ -4,6 +4,8 @@ import functools
 import json
 import logging
 import smtplib
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 
 import pytest
@@ -12,6 +14,7 @@ from tests.test_agent import FakeSmtp, _config, _FakeProvider, _FakeScan
 from tests.test_backtest_contract import _frame
 from tests.test_ledger import AS_OF, BRIEFING_DATE, EXIT_5, EXIT_10
 from tests.test_ledger import _frame as _flat_frame
+from volume_price_analysis.agent import jsonl, scan_archive
 from volume_price_analysis.agent.ledger import main
 from volume_price_analysis.agent.morning_agent import run_morning_briefing
 from volume_price_analysis.agent.scan_archive import (
@@ -264,6 +267,34 @@ class TestArchiveFile:
         assert append_scan_rows(path, [_scored("AAA", 9.0)]) == 0
 
 
+class TestOverlappingWriters:
+    def test_two_writers_never_append_the_same_row(self, tmp_path, monkeypatch):
+        path = tmp_path / "scan.jsonl"
+        append = scan_archive.append_lines
+
+        def slow_append(*args):
+            time.sleep(0.2)  # long enough for the other writer to read first, unlocked
+            append(*args)
+
+        monkeypatch.setattr(scan_archive, "append_lines", slow_append)
+        rows = [_scored("AAA", 1.0)]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            written = list(pool.map(lambda _: append_scan_rows(path, rows), range(2)))
+
+        assert sorted(written) == [0, 1]
+        assert _rows(path) == rows
+
+    def test_a_stuck_writer_times_out_instead_of_hanging(self, tmp_path, monkeypatch):
+        path = tmp_path / "scan.jsonl"
+        monkeypatch.setattr(jsonl, "LOCK_TIMEOUT_SECONDS", 0.1)
+
+        with jsonl.exclusive_writer(path), pytest.raises(TimeoutError):
+            append_scan_rows(path, [_scored("AAA", 1.0)])
+
+        assert append_scan_rows(path, [_scored("AAA", 1.0)]) == 1
+
+
 # symbol -> (score, close after 5 sessions, close after 10); every entry close is 100.
 CALIBRATION = {
     "A": (-6.0, 90.0, 80.0),
@@ -372,6 +403,20 @@ class TestCalibrationReport:
         assert report.startswith("Nothing to calibrate yet")
         assert source.fetch_calls == []
 
+    def test_a_market_holiday_is_not_an_elapsed_session(self, tmp_path):
+        # Five weekdays from Monday 2026-11-23 to the 30th, four sessions: Thanksgiving.
+        path = tmp_path / "scan.jsonl"
+        append_scan_rows(path, [_scored("A", 2.0, briefing_date=date(2026, 11, 23))])
+        source = _calibration_source()
+
+        report = calibration_report(path, source, as_of=date(2026, 11, 30))
+
+        assert report.startswith("Nothing to calibrate yet")
+        assert source.fetch_calls == []
+
+        calibration_report(path, source, as_of=date(2026, 12, 1))
+        assert source.fetch_calls == ["A"]
+
     def test_rows_without_a_price_or_score_are_left_out(self, tmp_path):
         path = tmp_path / "scan.jsonl"
         append_scan_rows(
@@ -399,6 +444,14 @@ class TestCalibrationCli:
     def test_unset_path_is_an_error(self, capsys):
         assert main(self.ARGS) == 2
         assert "SCAN_ARCHIVE_PATH is not set" in capsys.readouterr().err
+
+    def test_invalid_briefing_settings_do_not_matter(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("SCAN_HOLDING_PERIOD", "invalid")
+        assert main(self.ARGS) == 2
+
+        monkeypatch.setenv("SCAN_ARCHIVE_PATH", str(tmp_path / "absent.jsonl"))
+        assert main(self.ARGS, data_source=InMemoryDataSource(), today=AS_OF) == 0
+        assert "No scan archive" in capsys.readouterr().out
 
     @pytest.mark.parametrize("content", [None, ""])
     def test_missing_or_empty_archive_is_not_an_error(self, tmp_path, monkeypatch, capsys, content):

@@ -18,11 +18,10 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from ..analysis import SymbolOutcome
 from ..data_fetcher import DataSource
-from .jsonl import append_lines, finite, iter_rows
+from ..sessions import is_trading_day
+from .jsonl import append_lines, exclusive_writer, finite, iter_rows
 from .ledger import (
     ENTRY_LOOKBACK_DAYS,
     FIXED_HORIZONS,
@@ -88,23 +87,38 @@ def append_scan_rows(path: Path, rows: Sequence[Row]) -> int:
 
     Idempotent on (briefing date, symbol, status), so a symbol that errored and
     then scored on a re-run gets both rows. Only the keys of the dates being
-    written are held in memory.
+    written are held in memory. The read and the append happen under one writer
+    lock, so overlapping runs cannot both add a row.
     """
+    if not rows:
+        return 0
     dates = {row["briefing_date"] for row in rows}
-    seen = {
-        _key(row) for row in iter_rows(path, SCHEMA_VERSION) if row.get("briefing_date") in dates
-    }
-    fresh = []
-    for row in rows:
-        if _key(row) not in seen:
-            seen.add(_key(row))
-            fresh.append(row)
-    append_lines(path, fresh)
+    with exclusive_writer(path):
+        seen = {
+            _key(row)
+            for row in iter_rows(path, SCHEMA_VERSION)
+            if row.get("briefing_date") in dates
+        }
+        fresh = []
+        for row in rows:
+            if _key(row) not in seen:
+                seen.add(_key(row))
+                fresh.append(row)
+        append_lines(path, fresh)
     return len(fresh)
 
 
+def _sessions_before(start: date, end: date, *, limit: int) -> int:
+    """NYSE sessions in [start, end), counting no further than ``limit``."""
+    sessions, day = 0, start
+    while day < end and sessions < limit:
+        sessions += is_trading_day(day)
+        day += timedelta(days=1)
+    return sessions
+
+
 def _due_rows(path: Path, as_of: date) -> dict[str, dict[str, tuple[Row, list[int]]]]:
-    """symbol -> briefing date -> (scored row, horizons that may have elapsed)."""
+    """symbol -> briefing date -> (scored row, horizons elapsed on the NYSE calendar)."""
     due: dict[str, dict[str, tuple[Row, list[int]]]] = {}
     for row in iter_rows(path, SCHEMA_VERSION):
         score = row.get("composite_score")
@@ -114,8 +128,9 @@ def _due_rows(path: Path, as_of: date) -> dict[str, dict[str, tuple[Row, list[in
             continue
         try:
             briefing_date, symbol = row["briefing_date"], row["symbol"]
-            # Weekdays in [briefing date, as_of): an upper bound on elapsed sessions.
-            sessions = int(np.busday_count(briefing_date, as_of))
+            sessions = _sessions_before(
+                date.fromisoformat(briefing_date), as_of, limit=max(FIXED_HORIZONS)
+            )
         except KeyError, TypeError, ValueError:
             continue
         horizons = [horizon for horizon in FIXED_HORIZONS if horizon <= sessions]

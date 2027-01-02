@@ -75,6 +75,11 @@ class AgentConfig:
             f"scan_archive_path={self.scan_archive_path!r})"
         )
 
+    @staticmethod
+    def scan_archive_path_from_env() -> str:
+        """``SCAN_ARCHIVE_PATH`` alone, for tools that need no briefing settings."""
+        return os.environ.get("SCAN_ARCHIVE_PATH", "")
+
     @classmethod
     def from_env(cls) -> AgentConfig:
         """Load configuration from environment variables."""
@@ -133,7 +138,7 @@ class AgentConfig:
             scan_min_avg_daily_volume=scan_number("min_avg_daily_volume", 500_000, float),
             scan_max_results=scan_number("max_results", 15, int),
             ledger_path=os.environ.get("LEDGER_PATH", ""),
-            scan_archive_path=os.environ.get("SCAN_ARCHIVE_PATH", ""),
+            scan_archive_path=cls.scan_archive_path_from_env(),
         )
 
     def validate(self) -> list[str]:
