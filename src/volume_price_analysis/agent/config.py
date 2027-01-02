@@ -57,6 +57,9 @@ class AgentConfig:
     # Pick ledger (JSONL). Empty = picks are not recorded and no scorecard is rendered.
     ledger_path: str = ""
 
+    # Scan archive (JSONL). Empty = scan scores are not kept.
+    scan_archive_path: str = ""
+
     def __repr__(self) -> str:
         return (
             f"AgentConfig(ai_provider={self.ai_provider!r}, "
@@ -68,7 +71,8 @@ class AgentConfig:
             f"email_smtp_port={self.email_smtp_port!r}, "
             f"scan_universe={self.scan_universe!r}, "
             f"max_deep_analysis={self.max_deep_analysis!r}, "
-            f"ledger_path={self.ledger_path!r})"
+            f"ledger_path={self.ledger_path!r}, "
+            f"scan_archive_path={self.scan_archive_path!r})"
         )
 
     @classmethod
@@ -129,6 +133,7 @@ class AgentConfig:
             scan_min_avg_daily_volume=scan_number("min_avg_daily_volume", 500_000, float),
             scan_max_results=scan_number("max_results", 15, int),
             ledger_path=os.environ.get("LEDGER_PATH", ""),
+            scan_archive_path=os.environ.get("SCAN_ARCHIVE_PATH", ""),
         )
 
     def validate(self) -> list[str]:

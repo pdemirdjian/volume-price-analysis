@@ -14,7 +14,10 @@ horizon ``N`` exits at the close of the ``N``-th session on or after it.
 
 Usage:
     python -m volume_price_analysis.agent.ledger grade [--dry-run]
-    python -m volume_price_analysis.agent.ledger report
+    python -m volume_price_analysis.agent.ledger report [--calibration]
+
+``report --calibration`` reads the scan archive (``agent/scan_archive.py``)
+instead of the ledger.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ import pandas as pd
 from ..backtest import forward_returns
 from ..data_fetcher import DataSource, get_default_data_source
 from .config import AgentConfig
+from .jsonl import append_lines, finite, iter_rows
 from .picks import CONVICTIONS, Pick
 
 logger = logging.getLogger(__name__)
@@ -48,20 +52,12 @@ FIXED_HORIZONS = (5, 10)
 SCORECARD_WINDOW_DAYS = 90
 
 # Calendar days fetched ahead of the briefing date so the entry bar is present.
-_ENTRY_LOOKBACK_DAYS = 10
-_MAX_CONCURRENT_FETCHES = 4
+ENTRY_LOOKBACK_DAYS = 10
+MAX_CONCURRENT_FETCHES = 4
 # Every grade is also measured against this benchmark over the same bars.
 BENCHMARK_SYMBOL = "SPY"
 
 Row = dict[str, Any]
-
-
-def _finite(value: float | None) -> float | None:
-    """The value as a float, or None when it is missing or not finite (JSON has no NaN)."""
-    if value is None:
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
 
 
 def _key(row: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -86,10 +82,10 @@ def pick_rows(
             "symbol": p.symbol,
             "direction": p.direction,
             "conviction": p.conviction,
-            "score": _finite(p.score),
-            "price": _finite(p.price),
-            "stop": _finite(p.stop),
-            "target": _finite(p.target),
+            "score": finite(p.score),
+            "price": finite(p.price),
+            "stop": finite(p.stop),
+            "target": finite(p.target),
             "holding_period": holding_period,
             "regime": regime,
             "regime_conflict": p.regime_conflict,
@@ -105,22 +101,7 @@ def read_ledger(path: Path) -> list[Row]:
     Unparseable lines (a write cut short) and rows of another schema version are
     skipped rather than raised: one bad line must not hide the rest.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    rows: list[Row] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            logger.warning("Ledger %s line %d is not valid JSON; skipped", path, number)
-            continue
-        if isinstance(row, dict) and row.get("schema") == SCHEMA_VERSION:
-            rows.append(row)
-    return rows
+    return list(iter_rows(path, SCHEMA_VERSION))
 
 
 def append_rows(path: Path, rows: Iterable[Mapping[str, Any]]) -> int:
@@ -136,16 +117,7 @@ def append_rows(path: Path, rows: Iterable[Mapping[str, Any]]) -> int:
         if _key(row) not in seen:
             seen.add(_key(row))
             fresh.append(row)
-    if not fresh:
-        return 0
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # A write cut short leaves no trailing newline; start on a line of our own.
-    torn = path.exists() and path.read_bytes()[-1:] not in (b"", b"\n")
-    with path.open("a", encoding="utf-8", newline="\n") as ledger:
-        if torn:
-            ledger.write("\n")
-        for row in fresh:
-            ledger.write(json.dumps(row, allow_nan=False) + "\n")
+    append_lines(path, fresh)
     return len(fresh)
 
 
@@ -158,7 +130,7 @@ def horizons_for(row: Mapping[str, Any]) -> list[int]:
     return sorted(horizons)
 
 
-def _entry_price(row: Mapping[str, Any]) -> float | None:
+def entry_price(row: Mapping[str, Any]) -> float | None:
     """The pick row's recorded entry reference, or None when it has no usable one.
 
     Returns are measured from the pick's ``price``; a row without a positive
@@ -234,7 +206,7 @@ def grade_pick(
     like ``signed_return``) and ``excess_return`` (``signed_return`` minus it).
     When the benchmark lacks either bar the two fields are left off.
     """
-    price = _entry_price(row)
+    price = entry_price(row)
     if price is None:
         return []
     briefing_date = date.fromisoformat(row["briefing_date"])
@@ -312,7 +284,7 @@ def grade_ledger(
             symbol = row["symbol"]
         except KeyError, TypeError, ValueError:
             continue
-        if _entry_price(row) is None:
+        if entry_price(row) is None:
             logger.debug(
                 "Ledger pick %s %s has no entry price; not graded", row["briefing_date"], symbol
             )
@@ -329,7 +301,7 @@ def grade_ledger(
 
     earliest = min(
         date.fromisoformat(row["briefing_date"]) for picks in due.values() for row, _ in picks
-    ) - timedelta(days=_ENTRY_LOOKBACK_DAYS)
+    ) - timedelta(days=ENTRY_LOOKBACK_DAYS)
 
     def grade_symbol(
         symbol: str, data: pd.DataFrame, benchmark: pd.DataFrame | None = None
@@ -349,7 +321,7 @@ def grade_ledger(
     def fetch_gradeable(symbol: str) -> pd.DataFrame | None:
         """The symbol's bars, if they yield at least one grade."""
         start = min(date.fromisoformat(row["briefing_date"]) for row, _ in due[symbol])
-        start -= timedelta(days=_ENTRY_LOOKBACK_DAYS)
+        start -= timedelta(days=ENTRY_LOOKBACK_DAYS)
         try:
             data = source.fetch(symbol, start=start.isoformat(), end=as_of.isoformat())
         except Exception:
@@ -358,7 +330,7 @@ def grade_ledger(
         return data if grade_symbol(symbol, data) else None
 
     symbols = sorted(set(due) - {BENCHMARK_SYMBOL})
-    with ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_FETCHES) as pool:
+    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_FETCHES) as pool:
         fetched = zip(symbols, pool.map(fetch_gradeable, symbols), strict=True)
         frames = {symbol: data for symbol, data in fetched if data is not None}
 
@@ -495,10 +467,31 @@ def main(
     commands = parser.add_subparsers(dest="command", required=True)
     grade = commands.add_parser("grade", help="Grade pick rows whose horizon has elapsed")
     grade.add_argument("--dry-run", action="store_true", help="Print grades without writing them")
-    commands.add_parser("report", help="Print the all-time scorecard and every pick's grades")
+    report = commands.add_parser(
+        "report", help="Print the all-time scorecard and every pick's grades"
+    )
+    report.add_argument(
+        "--calibration",
+        action="store_true",
+        help="Instead, grade the scan archive by composite-score decile",
+    )
     args = parser.parse_args(argv)
 
-    ledger_path = AgentConfig.from_env().ledger_path
+    config = AgentConfig.from_env()
+    if today is None:
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+    source = data_source if data_source is not None else get_default_data_source()
+    if args.command == "report" and args.calibration:
+        if not config.scan_archive_path:
+            print("SCAN_ARCHIVE_PATH is not set", file=sys.stderr)
+            return 2
+        # Imported here: scan_archive grades with this module's grade_pick.
+        from .scan_archive import calibration_report
+
+        print(calibration_report(Path(config.scan_archive_path), source, as_of=today))
+        return 0
+
+    ledger_path = config.ledger_path
     if not ledger_path:
         print("LEDGER_PATH is not set", file=sys.stderr)
         return 2
@@ -507,9 +500,6 @@ def main(
     if args.command == "report":
         print(_report(rows))
         return 0
-    if today is None:
-        today = datetime.now(ZoneInfo("America/New_York")).date()
-    source = data_source if data_source is not None else get_default_data_source()
     new_grades = grade_ledger(rows, source, as_of=today)
     for row in new_grades:
         print(json.dumps(row))

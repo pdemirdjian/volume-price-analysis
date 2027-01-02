@@ -21,7 +21,12 @@ from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from ..analysis import passes_high_conviction_gate, run_options_analysis, run_scan
+from ..analysis import (
+    SymbolOutcome,
+    passes_high_conviction_gate,
+    run_options_analysis,
+    run_scan,
+)
 from ..data_fetcher import DataSource, get_default_data_source
 from ..indicators import calculate_historical_volatility
 from ..option_market import option_market_snapshot
@@ -43,6 +48,7 @@ from .email_sender import SmtpCreds, build_briefing_message, build_error_message
 from .ledger import append_rows, grade_ledger, pick_rows, read_ledger
 from .picks import build_picks
 from .regime import REGIME_SMA_PERIOD, annotate_regime_conflicts, compute_market_regime
+from .scan_archive import append_scan_rows, archive_rows
 
 # Configure logging to stdout (Docker best practice)
 logging.basicConfig(
@@ -97,7 +103,8 @@ async def run_morning_briefing(
     """
     Execute the full morning briefing pipeline.
 
-    1. Run market scan
+    1. Run market scan, and append every symbol's scores to the scan archive
+       (only when ``config.scan_archive_path`` is set, never on a dry run)
     2. Run deep options analysis on top candidates
     3. Generate AI briefing (unless --no-ai)
     4. Send email (unless --dry-run)
@@ -136,6 +143,11 @@ async def run_morning_briefing(
 
     # Step 1: Run market scan
     logger.info("Step 1: Scanning universe '%s'...", config.scan_universe)
+    archive_path = None
+    if config.scan_archive_path and not dry_run:
+        archive_path = Path(config.scan_archive_path)
+    outcomes: list[SymbolOutcome] = []
+    observer: dict[str, Any] = {} if archive_path is None else {"on_outcome": outcomes.append}
     scan_results = await scan(
         universe=config.scan_universe,
         period=config.scan_period,
@@ -148,7 +160,18 @@ async def run_morning_briefing(
         max_results=config.scan_max_results,
         data_source=source,
         as_of=briefing_date,
+        **observer,
     )
+
+    if archive_path is not None:
+        try:
+            rows = archive_rows(
+                outcomes, briefing_date=briefing_date, holding_period=config.scan_holding_period
+            )
+            written = await asyncio.to_thread(append_scan_rows, archive_path, rows)
+            logger.info("Scan archive: appended %d row(s) to %s", written, archive_path)
+        except Exception:
+            logger.exception("Scan archive write failed; continuing with the briefing")
 
     total_candidates = scan_results["summary"]["total_candidates"]
     logger.info(
