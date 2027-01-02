@@ -3,6 +3,7 @@
 import functools
 import json
 import logging
+import os
 import smtplib
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -213,6 +214,34 @@ class TestBriefingArchive:
         assert "Scan archive write failed" in caplog.text
         assert "is locked by another writer" in caplog.text
         assert path.read_bytes() == b""
+
+    @pytest.mark.parametrize("alias", ["same path", "dot-dot path", "hard link"])
+    async def test_the_ledger_file_is_never_used_as_the_archive(
+        self, smtp, tmp_path, caplog, alias
+    ):
+        ledger = tmp_path / "picks.jsonl"
+        archive = ledger
+        if alias == "dot-dot path":
+            (tmp_path / "sub").mkdir()
+            archive = tmp_path / "sub" / ".." / "picks.jsonl"
+        elif alias == "hard link":
+            ledger.touch()
+            archive = tmp_path / "scan.jsonl"
+            os.link(ledger, archive)
+
+        result = await _brief(_briefing_config(archive, ledger_path=str(ledger)))
+
+        assert result.email_sent
+        assert [(row["kind"], row["symbol"]) for row in _rows(ledger)] == [("pick", "PASS")]
+        assert "is the same file as LEDGER_PATH" in caplog.text
+
+    async def test_a_separate_ledger_and_archive_are_both_written(self, smtp, tmp_path):
+        ledger, archive = tmp_path / "picks.jsonl", tmp_path / "scan.jsonl"
+
+        await _brief(_briefing_config(archive, ledger_path=str(ledger)))
+
+        assert [row["symbol"] for row in _rows(ledger)] == ["PASS"]
+        assert len(_rows(archive)) == len(UNIVERSE)
 
     async def test_unset_path_leaves_the_scan_call_and_disk_alone(
         self, smtp, tmp_path, monkeypatch

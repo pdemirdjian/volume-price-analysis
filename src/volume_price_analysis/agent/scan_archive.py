@@ -83,18 +83,24 @@ def _key(row: Row) -> tuple[Any, ...]:
     return row.get("briefing_date"), row.get("symbol"), row.get("status")
 
 
-def append_scan_rows(path: Path, rows: Sequence[Row]) -> int:
+def append_scan_rows(path: Path, rows: Sequence[Row], *, ledger_path: Path | None = None) -> int:
     """Append the rows the archive does not already hold; return how many were written.
 
     Idempotent on (briefing date, symbol, status), so a symbol that errored and
     then scored on a re-run gets both rows. Only the keys of the dates being
     written are held in memory. The read and the append happen under one writer
     lock, so overlapping runs cannot both add a row.
+
+    Raises ``ValueError``, writing no rows, when ``path`` is the ledger's file:
+    the ledger would read an archive row as a delivered pick.
     """
     if not rows:
         return 0
     dates = {row["briefing_date"] for row in rows}
     with exclusive_writer(path):
+        # The lock has created ``path``, so this also catches aliases of a new file.
+        if ledger_path is not None and ledger_path.exists() and path.samefile(ledger_path):
+            raise ValueError(f"SCAN_ARCHIVE_PATH {path} is the same file as LEDGER_PATH")
         seen = {
             _key(row)
             for row in iter_rows(path, SCHEMA_VERSION)

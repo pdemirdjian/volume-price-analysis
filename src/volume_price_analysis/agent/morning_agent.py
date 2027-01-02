@@ -168,7 +168,12 @@ async def run_morning_briefing(
             rows = archive_rows(
                 outcomes, briefing_date=briefing_date, holding_period=config.scan_holding_period
             )
-            written = await asyncio.to_thread(append_scan_rows, archive_path, rows)
+            written = await asyncio.to_thread(
+                append_scan_rows,
+                archive_path,
+                rows,
+                ledger_path=Path(config.ledger_path) if config.ledger_path else None,
+            )
             logger.info("Scan archive: appended %d row(s) to %s", written, archive_path)
         except Exception:
             logger.exception("Scan archive write failed; continuing with the briefing")

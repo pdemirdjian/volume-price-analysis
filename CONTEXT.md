@@ -199,7 +199,9 @@ archive failure is logged and does not affect the briefing. Rows are idempotent 
 (`briefing_date`, `symbol`, `status`) and existing lines are never rewritten, so a
 symbol that errored and then scored on a re-run has both rows. Overlapping writers
 are serialized by a lock on the file; one that cannot get it within 10 seconds
-gives up as an archive failure.
+gives up as an archive failure. The archive must be its own file: when it is the
+ledger's (by any path or link) nothing is archived, so the ledger cannot read an
+archive row as a pick.
 
 | Field | Type | Meaning |
 |---|---|---|
