@@ -13,10 +13,16 @@ import pytest
 
 from tests.test_agent import FakeSmtp, _config, _FakeProvider, _FakeScan
 from tests.test_backtest_contract import _frame
-from tests.test_ledger import AS_OF, BRIEFING_DATE, EXIT_5, EXIT_10
+from tests.test_ledger import AS_OF, BRIEFING_DATE, EXIT_5, EXIT_10, _grade_row, _pick_row
 from tests.test_ledger import _frame as _flat_frame
 from volume_price_analysis.agent import jsonl, scan_archive
-from volume_price_analysis.agent.ledger import main
+from volume_price_analysis.agent.ledger import (
+    append_rows,
+    grade_ledger,
+    main,
+    read_ledger,
+    scorecard_table,
+)
 from volume_price_analysis.agent.morning_agent import run_morning_briefing
 from volume_price_analysis.agent.scan_archive import (
     append_scan_rows,
@@ -30,6 +36,7 @@ NOW = datetime(2022, 12, 1, 13, 30, tzinfo=UTC)  # after every bar of `_frame(20
 UNIVERSE = ["PASS", "THIN", "SHORT", "BROKEN"]
 SCORED_FIELDS = [
     "schema",
+    "kind",
     "briefing_date",
     "symbol",
     "status",
@@ -146,7 +153,8 @@ class TestBriefingArchive:
             assert row["direction"] == ("bullish" if row["composite_score"] >= 0 else "bearish")
             assert row["holding_period"] == 14
             assert (row["schema"], row["briefing_date"]) == (1, "2022-12-01")
-        base = {"schema": 1, "briefing_date": "2022-12-01"}
+        assert passing["kind"] == rejected["kind"] == "scan"
+        base = {"schema": 1, "kind": "scan", "briefing_date": "2022-12-01"}
         assert rows["SHORT"] == {**base, "symbol": "SHORT", "status": "skipped"}
         assert rows["BROKEN"] == {**base, "symbol": "BROKEN", "status": "error"}
         assert "secret upstream detail" not in path.read_text(encoding="utf-8")
@@ -215,15 +223,26 @@ class TestBriefingArchive:
         assert "is locked by another writer" in caplog.text
         assert path.read_bytes() == b""
 
-    @pytest.mark.parametrize("alias", ["same path", "dot-dot path", "hard link"])
+    @pytest.mark.parametrize(
+        "alias", ["same path", "dot-dot path", "relative path", "symlink", "hard link"]
+    )
     async def test_the_ledger_file_is_never_used_as_the_archive(
-        self, smtp, tmp_path, caplog, alias
+        self, smtp, tmp_path, monkeypatch, caplog, alias
     ):
         ledger = tmp_path / "picks.jsonl"
         archive = ledger
         if alias == "dot-dot path":
             (tmp_path / "sub").mkdir()
             archive = tmp_path / "sub" / ".." / "picks.jsonl"
+        elif alias == "relative path":
+            monkeypatch.chdir(tmp_path)
+            archive = "picks.jsonl"
+        elif alias == "symlink":
+            archive = tmp_path / "scan.jsonl"
+            try:
+                archive.symlink_to(ledger)  # dangling until the run creates the file
+            except OSError:
+                pytest.skip("symlinks are not permitted here")
         elif alias == "hard link":
             ledger.touch()
             archive = tmp_path / "scan.jsonl"
@@ -233,7 +252,7 @@ class TestBriefingArchive:
 
         assert result.email_sent
         assert [(row["kind"], row["symbol"]) for row in _rows(ledger)] == [("pick", "PASS")]
-        assert "is the same file as LEDGER_PATH" in caplog.text
+        assert "SCAN_ARCHIVE_PATH and LEDGER_PATH are the same file" in caplog.text
 
     async def test_a_separate_ledger_and_archive_are_both_written(self, smtp, tmp_path):
         ledger, archive = tmp_path / "picks.jsonl", tmp_path / "scan.jsonl"
@@ -338,6 +357,47 @@ class TestOverlappingWriters:
             append_scan_rows(path, [_scored("AAA", 1.0)])
 
         assert append_scan_rows(path, [_scored("AAA", 1.0)]) == 1
+
+
+class TestOneFileTwoKinds:
+    def test_the_ledger_ignores_scan_rows(self, tmp_path, monkeypatch, capsys):
+        path = tmp_path / "shared.jsonl"
+        append_scan_rows(path, [_scored("AAPL", 5.2), _scored("MSFT", -3.0)])
+
+        assert append_rows(path, [_pick_row()]) == 1
+
+        source = InMemoryDataSource(frames={"AAPL": _flat_frame(closes={EXIT_5: 105.0})})
+        grades = grade_ledger(read_ledger(path), source, as_of=AS_OF)
+        assert [(g["symbol"], g["horizon"]) for g in grades] == [
+            ("AAPL", 5),
+            ("AAPL", 10),
+            ("AAPL", 14),
+        ]
+        assert "MSFT" not in source.fetch_calls
+        append_rows(path, grades)
+        assert "| HIGH | 100% / +5.00% (n=1) |" in scorecard_table(read_ledger(path))
+
+        monkeypatch.setenv("LEDGER_PATH", str(path))
+        assert main(["report"]) == 0
+        out = capsys.readouterr().out
+        assert "AAPL bullish HIGH: 5d +5.00%" in out
+        assert "MSFT" not in out
+
+    def test_calibration_reads_only_scan_rows(self, archive):
+        append_rows(
+            archive,
+            [
+                _pick_row(symbol="PICKED"),
+                _grade_row(5, 0.5, symbol="PICKED"),
+                {**_scored("OTHER", -9.0), "kind": "pick"},
+            ],
+        )
+        source = _calibration_source()
+
+        report = calibration_report(archive, source, as_of=AS_OF)
+
+        assert _table_rows(report) == TestCalibrationReport.EXPECTED
+        assert sorted(source.fetch_calls) == sorted(CALIBRATION)
 
 
 # symbol -> (score, close after 5 sessions, close after 10); every entry close is 100.

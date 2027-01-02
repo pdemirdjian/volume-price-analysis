@@ -199,18 +199,19 @@ archive failure is logged and does not affect the briefing. Rows are idempotent 
 (`briefing_date`, `symbol`, `status`) and existing lines are never rewritten, so a
 symbol that errored and then scored on a re-run has both rows. Overlapping writers
 are serialized by a lock on the file; one that cannot get it within 10 seconds
-gives up as an archive failure. The archive must be its own file: when it is the
-ledger's (by any path or link) nothing is archived, so the ledger cannot read an
-archive row as a pick.
+gives up as an archive failure. `SCAN_ARCHIVE_PATH` and `LEDGER_PATH` must be
+different files: when they are one (by any path or link) the run logs an archive
+failure, archives nothing, and records its picks as usual.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | int | `1` |
+| `kind` | string | `"scan"`; the ledger ignores it |
 | `briefing_date` | string | the briefing's Eastern calendar day, `YYYY-MM-DD` |
 | `symbol` | string | the scanned symbol |
 | `status` | string | `scored`, `skipped` (insufficient history), or `error` |
 
-A `skipped` or `error` row carries only those four fields (no error text). A
+A `skipped` or `error` row carries only those five fields (no error text). A
 `scored` row adds the following; a non-finite number is null.
 
 | Field | Type | Meaning |
@@ -225,7 +226,7 @@ A `skipped` or `error` row carries only those four fields (no error text). A
 | `passed_filters` | bool | the scan filters kept it as a candidate |
 
 `python -m volume_price_analysis.agent.ledger report --calibration` reads it (no
-`LEDGER_PATH` needed), grades the `scored` rows with the ledger's `grade_pick` at
+`LEDGER_PATH` needed), grades the `scored` rows of kind `scan` with the ledger's `grade_pick` at
 5 and 10 sessions (a horizon not yet elapsed on the NYSE calendar costs no fetch)
 with one fetch per symbol, and prints hit rate, mean
 `signed_return` and `n` per decile of the signed score (1 most bearish, 10 most

@@ -34,6 +34,8 @@ from .ledger import (
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
+# Keeps the ledger, which reads a row without a kind as a pick, from taking one for a pick.
+ROW_KIND = "scan"
 
 Row = dict[str, Any]
 # One graded score: the composite score and its signed return per elapsed horizon.
@@ -57,6 +59,7 @@ def archive_rows(
     for outcome in outcomes:
         row: Row = {
             "schema": SCHEMA_VERSION,
+            "kind": ROW_KIND,
             "briefing_date": briefing_date.isoformat(),
             "symbol": outcome.symbol,
             "status": outcome.status,
@@ -91,8 +94,7 @@ def append_scan_rows(path: Path, rows: Sequence[Row], *, ledger_path: Path | Non
     written are held in memory. The read and the append happen under one writer
     lock, so overlapping runs cannot both add a row.
 
-    Raises ``ValueError``, writing no rows, when ``path`` is the ledger's file:
-    the ledger would read an archive row as a delivered pick.
+    Raises ``ValueError``, writing no rows, when ``path`` is the ledger's file.
     """
     if not rows:
         return 0
@@ -100,7 +102,7 @@ def append_scan_rows(path: Path, rows: Sequence[Row], *, ledger_path: Path | Non
     with exclusive_writer(path):
         # The lock has created ``path``, so this also catches aliases of a new file.
         if ledger_path is not None and ledger_path.exists() and path.samefile(ledger_path):
-            raise ValueError(f"SCAN_ARCHIVE_PATH {path} is the same file as LEDGER_PATH")
+            raise ValueError(f"SCAN_ARCHIVE_PATH and LEDGER_PATH are the same file: {path}")
         seen = {
             _key(row)
             for row in iter_rows(path, SCHEMA_VERSION)
@@ -136,7 +138,9 @@ def _due_rows(path: Path, as_of: date) -> dict[str, dict[str, tuple[Row, tuple[i
     due: dict[str, dict[str, tuple[Row, tuple[int, ...]]]] = {}
     for row in iter_rows(path, SCHEMA_VERSION):
         score = row.get("composite_score")
-        if row.get("status") != "scored" or not isinstance(score, (int, float)):
+        if row.get("kind") != ROW_KIND or row.get("status") != "scored":
+            continue
+        if not isinstance(score, (int, float)):
             continue
         if not math.isfinite(score) or entry_price(row) is None:
             continue
