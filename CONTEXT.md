@@ -34,6 +34,10 @@ absolute composite score, and returns a dict of `scan_parameters`, `summary`,
 carries the scan's breadth under `summary.breadth`. The scan result dict is the contract every downstream consumer reads.
 The keys consumers read are pinned by `output_schemas.SCAN_RESULT_SCHEMA`, which
 `scan_candidates` advertises as its MCP `outputSchema` and the registry test enforces.
+The optional `on_outcome` keyword (off by default) is called once per symbol in the
+universe after a successful scan with an `analysis.SymbolOutcome` (status, and for
+a scored symbol its scores and whether the filters kept it); it never changes the
+result dict and is what the scan archive is built from.
 
 ## candidate
 
@@ -182,6 +186,52 @@ demand and `... ledger report` dumps the whole ledger.
 _Avoided:_ **journal**, **trade log**, and **outcome** for a grade row. A grade
 row is not a trade: nothing was executed, and `signed_return` ignores the stop
 and target.
+
+## scan archive
+
+The append-only record of every symbol's scan score per briefing date (PET-35):
+`agent/scan_archive.py`, a JSONL file at `SCAN_ARCHIVE_PATH` (unset: no archive
+work at all). It exists to calibrate the composite score on live data, so unlike
+the ledger it includes the symbols the scan filters rejected. A briefing run
+appends one row per universe symbol right after the scan succeeds, on normal and
+`--no-ai` runs whether or not the email later sends, never on `--dry-run`. An
+archive failure is logged and does not affect the briefing. Rows are idempotent on
+(`briefing_date`, `symbol`, `status`) and existing lines are never rewritten, so a
+symbol that errored and then scored on a re-run has both rows. Overlapping writers
+are serialized by a lock on the file; one that cannot get it within 10 seconds
+gives up as an archive failure. `SCAN_ARCHIVE_PATH` and `LEDGER_PATH` must be
+different files: when they are one (by any path or link) the run logs an archive
+failure, archives nothing, and records its picks as usual.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | int | `1` |
+| `kind` | string | `"scan"`; the ledger ignores it |
+| `briefing_date` | string | the briefing's Eastern calendar day, `YYYY-MM-DD` |
+| `symbol` | string | the scanned symbol |
+| `status` | string | `scored`, `skipped` (insufficient history), or `error` |
+
+A `skipped` or `error` row carries only those five fields (no error text). A
+`scored` row adds the following; a non-finite number is null.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `composite_score` | number or null | composite score, signed |
+| `adx` | number or null | the composite's adaptive-period ADX |
+| `hv_percentile` | number or null | HV percentile |
+| `signal_quality` | string | the composite's signal quality |
+| `direction` | string | `bullish` when the score is >= 0, else `bearish` |
+| `price` | number or null | the close the scan priced the symbol at, as in a pick row |
+| `holding_period` | int | the run's `SCAN_HOLDING_PERIOD`, which affects the score |
+| `passed_filters` | bool | the scan filters kept it as a candidate |
+
+`python -m volume_price_analysis.agent.ledger report --calibration` reads it (no
+`LEDGER_PATH` needed), grades the `scored` rows of kind `scan` with the ledger's `grade_pick` at
+5 and 10 sessions (a horizon not yet elapsed on the NYSE calendar costs no fetch)
+with one fetch per symbol, and prints hit rate, mean
+`signed_return` and `n` per decile of the signed score (1 most bearish, 10 most
+bullish). Deciles are cut once over every row with at least one grade; equal
+scores share a decile, so some may be empty. It writes nothing.
 
 ## conviction
 

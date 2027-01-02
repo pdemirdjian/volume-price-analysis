@@ -10,8 +10,9 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pandas as pd
 from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
@@ -366,6 +367,23 @@ def build_headline(composite: CompositeScore) -> Headline:
     }
 
 
+@dataclass(frozen=True)
+class SymbolOutcome:
+    """What the scan made of one symbol, filter rejects included (PET-35).
+
+    Only ``symbol`` and ``status`` are set for a skipped or errored symbol.
+    """
+
+    symbol: str
+    status: Literal["scored", "skipped", "error"]
+    composite_score: float | None = None
+    adx: float | None = None
+    hv_percentile: float | None = None
+    signal_quality: str | None = None
+    price: float | None = None
+    passed_filters: bool | None = None
+
+
 def analyze_single_symbol(
     symbol: str,
     period: str,
@@ -415,18 +433,21 @@ def scan_symbol(
     min_avg_volume: float = 0,
     data_source: DataSource | None = None,
     as_of: date | None = None,
+    on_scored: Callable[[SymbolOutcome], None] | None = None,
 ) -> tuple[ScanCandidate | None, BreadthObservation | None]:
     """The scan worker's fetch step: one fetch, scored and reduced to breadth.
 
     Same arguments, cutoff, and skip/error behaviour as ``analyze_single_symbol``,
     plus the symbol's breadth observation, taken from the same ``as_of``-cut
-    bars so breadth stays causal. The frame is dropped on return.
+    bars so breadth stays causal. The frame is dropped on return. ``on_scored``
+    is called on this worker thread with the symbol's scores, whether or not the
+    filters keep it.
     """
     source = data_source if data_source is not None else get_default_data_source()
     sym_data = source.fetch(symbol, period=period)
     if as_of is not None:
         sym_data = sym_data[pd.to_datetime(sym_data["Date"]).dt.date < as_of]
-    candidate = score_symbol(
+    candidate = _score_and_filter(
         sym_data,
         symbol,
         holding_period,
@@ -435,6 +456,7 @@ def scan_symbol(
         max_iv,
         direction,
         min_avg_volume,
+        on_scored,
     )
     return candidate, observe_breadth(symbol, sym_data)
 
@@ -461,7 +483,30 @@ def score_symbol(
     not qualify. Raises ``InsufficientDataError`` when there is too little
     history to analyze (a skip, not a failure).
     """
-    sym_data = data
+    return _score_and_filter(
+        data,
+        symbol,
+        holding_period,
+        min_score,
+        min_adx,
+        max_iv,
+        direction,
+        min_avg_volume,
+    )
+
+
+def _score_and_filter(
+    sym_data: pd.DataFrame,
+    symbol: str,
+    holding_period: int,
+    min_score: float,
+    min_adx: float,
+    max_iv: float,
+    direction: str,
+    min_avg_volume: float = 0,
+    on_scored: Callable[[SymbolOutcome], None] | None = None,
+) -> ScanCandidate | None:
+    """``score_symbol``, also reporting the scores of a symbol the filters reject."""
     if len(sym_data) < MIN_SCAN_HISTORY:
         raise InsufficientDataError(f"{symbol}: {len(sym_data)} bars < {MIN_SCAN_HISTORY} required")
 
@@ -495,7 +540,22 @@ def score_symbol(
     else:
         passes_direction = True
 
-    if not (passes_score and passes_adx and passes_direction and passes_iv and passes_volume):
+    passed = passes_score and passes_adx and passes_direction and passes_iv and passes_volume
+    if on_scored is not None:
+        # Rounded as the candidate below is, so the two never disagree.
+        on_scored(
+            SymbolOutcome(
+                symbol,
+                "scored",
+                composite_score=round(score, 2),
+                adx=round(adx, 1),
+                hv_percentile=round(iv_pct, 1),
+                signal_quality=composite["signal_quality"],
+                price=round(float(sym_data["Close"].iloc[-1]), 2),
+                passed_filters=bool(passed),
+            )
+        )
+    if not passed:
         return None
 
     return {
@@ -603,6 +663,7 @@ async def _analyze_symbol_async(
     min_avg_volume: float = 0,
     data_source: DataSource | None = None,
     as_of: date | None = None,
+    on_scored: Callable[[SymbolOutcome], None] | None = None,
 ) -> tuple[str, ScanCandidate | None, BreadthObservation | None, str | None, bool, bool]:
     """
     Async wrapper for symbol analysis with concurrency limiting.
@@ -610,11 +671,12 @@ async def _analyze_symbol_async(
     Returns (symbol, candidate_or_none, breadth_or_none, error_or_none, skipped, rate_limited).
     ``skipped`` is True when the symbol had insufficient history (a non-error skip).
     """
+    scan = scan_symbol if on_scored is None else functools.partial(scan_symbol, on_scored=on_scored)
     async with semaphore:
         try:
             result, breadth = await asyncio.get_running_loop().run_in_executor(
                 _SCAN_EXECUTOR,
-                scan_symbol,
+                scan,
                 symbol,
                 period,
                 holding_period,
@@ -650,6 +712,7 @@ async def run_scan(
     data_source: DataSource | None = None,
     as_of: date | None = None,
     retry_sleep: Callable[[float], None] | None = None,
+    on_outcome: Callable[[SymbolOutcome], None] | None = None,
 ) -> ScanResult:
     """
     Scan the market for options trading candidates.
@@ -671,6 +734,9 @@ async def run_scan(
         timeout_seconds: Overall wall-clock budget for the scan.
         data_source: Market-data seam; None uses the production adapter.
         as_of: Exclude bars dated on or after this date; None keeps all fetched bars.
+        on_outcome: Called once per scanned-universe symbol after a successful
+            scan, on the event loop, including symbols the filters rejected,
+            skipped, or errored. It never changes the result.
 
     Returns:
         Dictionary with scan results including candidates, summary, and errors.
@@ -721,6 +787,8 @@ async def run_scan(
         max_concurrent,
     )
     semaphore = asyncio.Semaphore(max_concurrent)
+    # Appended to from worker threads; read only after every worker has finished.
+    scored: list[SymbolOutcome] = []
 
     tasks = [
         _analyze_symbol_async(
@@ -735,6 +803,7 @@ async def run_scan(
             min_avg_daily_volume,
             data_source,
             as_of,
+            None if on_outcome is None else scored.append,
         )
         for sym in scan_symbols
     ]
@@ -770,6 +839,16 @@ async def run_scan(
             if candidate is not None:
                 # Copy: a stubbed worker may hand back one shared dict.
                 candidates.append({**candidate, "sector": get_symbol_sector(sym)})
+
+    if on_outcome is not None:
+        scores = {outcome.symbol: outcome for outcome in scored}
+        for sym, _, _, error, was_skipped, _ in results:
+            if error is not None:
+                on_outcome(SymbolOutcome(sym, "error"))
+            elif was_skipped:
+                on_outcome(SymbolOutcome(sym, "skipped"))
+            elif sym in scores:
+                on_outcome(scores[sym])
 
     logger.info(
         "Scan complete: %d candidates from %d scanned (%d skipped, %d errors)",

@@ -62,3 +62,11 @@ worker calls `analysis.scan_symbol`, which returns `(candidate, observation)`.
 `analyze_single_symbol` keeps its name, signature, and behaviour as a wrapper
 returning the candidate; `score_symbol` is untouched. `run_scan` tests that
 control concurrency or error aggregation patch `scan_symbol` instead.
+
+## Amendment (PET-35, 2027-01-02)
+
+The scan archive needs the scores of symbols the filters reject. `score_symbol`'s
+body moved into `_score_and_filter`, which `score_symbol` calls with its name,
+signature, behaviour, and purity unchanged. `scan_symbol` calls the same function
+and takes an optional `on_scored` callback that receives a `SymbolOutcome`; its
+return value is unchanged. `run_scan` passes it only when `on_outcome` is set.
