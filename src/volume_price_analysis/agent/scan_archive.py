@@ -9,6 +9,7 @@ archive"). ``calibration_report`` grades it by score decile.
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 from bisect import bisect_left, bisect_right
@@ -117,9 +118,16 @@ def _sessions_before(start: date, end: date, *, limit: int) -> int:
     return sessions
 
 
-def _due_rows(path: Path, as_of: date) -> dict[str, dict[str, tuple[Row, list[int]]]]:
+def _due_rows(path: Path, as_of: date) -> dict[str, dict[str, tuple[Row, tuple[int, ...]]]]:
     """symbol -> briefing date -> (scored row, horizons elapsed on the NYSE calendar)."""
-    due: dict[str, dict[str, tuple[Row, list[int]]]] = {}
+
+    @functools.cache
+    def elapsed(briefing_date: str) -> tuple[int, ...]:
+        start = date.fromisoformat(briefing_date)
+        sessions = _sessions_before(start, as_of, limit=max(FIXED_HORIZONS))
+        return tuple(horizon for horizon in FIXED_HORIZONS if horizon <= sessions)
+
+    due: dict[str, dict[str, tuple[Row, tuple[int, ...]]]] = {}
     for row in iter_rows(path, SCHEMA_VERSION):
         score = row.get("composite_score")
         if row.get("status") != "scored" or not isinstance(score, (int, float)):
@@ -128,12 +136,9 @@ def _due_rows(path: Path, as_of: date) -> dict[str, dict[str, tuple[Row, list[in
             continue
         try:
             briefing_date, symbol = row["briefing_date"], row["symbol"]
-            sessions = _sessions_before(
-                date.fromisoformat(briefing_date), as_of, limit=max(FIXED_HORIZONS)
-            )
+            horizons = elapsed(briefing_date)
         except KeyError, TypeError, ValueError:
             continue
-        horizons = [horizon for horizon in FIXED_HORIZONS if horizon <= sessions]
         if horizons:
             due.setdefault(symbol, {}).setdefault(briefing_date, (row, horizons))
     return due

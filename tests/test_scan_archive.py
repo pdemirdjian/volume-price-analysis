@@ -198,6 +198,22 @@ class TestBriefingArchive:
         assert len(smtp.sent) == 1
         assert "Scan archive write failed" in caplog.text
 
+    async def test_a_held_lock_does_not_stop_the_briefing(
+        self, smtp, tmp_path, monkeypatch, caplog
+    ):
+        path = tmp_path / "scan.jsonl"
+        monkeypatch.setattr(jsonl, "LOCK_TIMEOUT_SECONDS", 0.1)
+
+        with jsonl.exclusive_writer(path):
+            result = await _brief(_briefing_config(path))
+
+        assert result.email_sent
+        assert not result.degraded
+        assert len(smtp.sent) == 1
+        assert "Scan archive write failed" in caplog.text
+        assert "is locked by another writer" in caplog.text
+        assert path.read_bytes() == b""
+
     async def test_unset_path_leaves_the_scan_call_and_disk_alone(
         self, smtp, tmp_path, monkeypatch
     ):
@@ -416,6 +432,20 @@ class TestCalibrationReport:
 
         calibration_report(path, source, as_of=date(2026, 12, 1))
         assert source.fetch_calls == ["A"]
+
+    def test_sessions_are_counted_once_per_briefing_date(self, archive, monkeypatch):
+        count = scan_archive._sessions_before
+        starts = []
+
+        def counting(start, end, **kwargs):
+            starts.append(start)
+            return count(start, end, **kwargs)
+
+        monkeypatch.setattr(scan_archive, "_sessions_before", counting)
+
+        calibration_report(archive, _calibration_source(), as_of=AS_OF)
+
+        assert starts == [BRIEFING_DATE]
 
     def test_rows_without_a_price_or_score_are_left_out(self, tmp_path):
         path = tmp_path / "scan.jsonl"
